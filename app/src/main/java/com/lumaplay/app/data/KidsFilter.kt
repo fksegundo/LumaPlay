@@ -63,12 +63,25 @@ object KidsFilter {
     private val blockRegex = Regex(SAFETY_BLOCKLIST.joinToString("|") { Regex.escape(it) }, RegexOption.IGNORE_CASE)
     private val liveRegex = compilePhraseRegex(LIVE_ALLOWLIST)
 
+    // Pre-compiled regex cache per allowlist key (avoids recompiling regex 22,000+ times)
+    @Volatile private var cachedKey: String = ""
+    @Volatile private var cachedAllowRegex: Regex? = null
+
+    private fun getAllowRegex(profile: UserProfile): Regex? {
+        val list = profile.kidsAllowlist.ifEmpty { DEFAULT_ALLOWLIST }
+        val key = list.joinToString("|")
+        if (key != cachedKey) {
+            cachedAllowRegex = compilePhraseRegex(list)
+            cachedKey = key
+        }
+        return cachedAllowRegex
+    }
+
     fun isAllowedTitle(name: String, profile: UserProfile): Boolean {
         if (!profile.isKids) return true
         val n = normalize(name).trim()
         if (n.isEmpty() || blockRegex.containsMatchIn(n)) return false
-        val list = profile.kidsAllowlist.ifEmpty { DEFAULT_ALLOWLIST }
-        val rx = compilePhraseRegex(list) ?: return false
+        val rx = getAllowRegex(profile) ?: return false
         return rx.containsMatchIn(n)
     }
 

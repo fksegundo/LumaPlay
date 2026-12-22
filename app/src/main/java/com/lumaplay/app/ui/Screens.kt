@@ -35,10 +35,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.lumaplay.app.data.*
 import com.lumaplay.app.player.KickEmbedActivity
 import com.lumaplay.app.player.PlayerActivity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
@@ -302,7 +307,9 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     onBufferMode = { store.setBufferMode(it); refreshState(); snackMsg = "Buffer salvo" },
                     onAspectMode = { store.setAspectMode(it); refreshState(); snackMsg = "Proporção salva" },
                     onUpdateKidsList = { pid, list -> store.updateKidsAllowlist(pid, list); refreshState(); snackMsg = "Allowlist atualizada" },
+                    onRefreshCatalog = { client.clearCache(); snackMsg = "Cache limpo — catálogo será recarregado" },
                     onLogoutAccount = {
+                        client.clearCache()
                         store.saveAccount(XtreamAccount())
                         account = XtreamAccount()
                         activeProfile = null
@@ -737,21 +744,35 @@ private fun OnDemandScreen(
 
     LaunchedEffect(profile.id) {
         loading = true
-        val rawV = runCatching { client.getVodStreams() }.getOrDefault(emptyList())
-        val rawS = runCatching { client.getSeriesList() }.getOrDefault(emptyList())
-        val rawVC = runCatching { client.getVodCategories() }.getOrDefault(emptyList())
-        val rawSC = runCatching { client.getSeriesCategories() }.getOrDefault(emptyList())
-        vods = rawV.filter { KidsFilter.isAllowedTitle(it.name, profile) }
-        series = rawS.filter { KidsFilter.isAllowedTitle(it.name, profile) }
-        if (profile.isKids) {
-            val vIds = vods.map { it.categoryId }.toSet()
-            val sIds = series.map { it.categoryId }.toSet()
-            vodCats = rawVC.filter { it.categoryId in vIds }
-            serCats = rawSC.filter { it.categoryId in sIds }
-        } else {
-            vodCats = rawVC
-            serCats = rawSC
+        val (fVods, fSer, fVC, fSC) = coroutineScope {
+            val dV = async { runCatching { client.getVodStreams() }.getOrDefault(emptyList()) }
+            val dS = async { runCatching { client.getSeriesList() }.getOrDefault(emptyList()) }
+            val dVC = async { runCatching { client.getVodCategories() }.getOrDefault(emptyList()) }
+            val dSC = async { runCatching { client.getSeriesCategories() }.getOrDefault(emptyList()) }
+            val rawV = dV.await()
+            val rawS = dS.await()
+            val rawVC = dVC.await()
+            val rawSC = dSC.await()
+            withContext(Dispatchers.Default) {
+                val fv = if (profile.isKids) rawV.filter { KidsFilter.isAllowedTitle(it.name, profile) } else rawV
+                val fs = if (profile.isKids) rawS.filter { KidsFilter.isAllowedTitle(it.name, profile) } else rawS
+                if (profile.isKids) {
+                    val vIds = fv.map { it.categoryId }.toSet()
+                    val sIds = fs.map { it.categoryId }.toSet()
+                    listOf(fv, fs, rawVC.filter { it.categoryId in vIds }, rawSC.filter { it.categoryId in sIds })
+                } else {
+                    listOf(fv, fs, rawVC, rawSC)
+                }
+            }
         }
+        @Suppress("UNCHECKED_CAST")
+        vods = fVods as List<VodItem>
+        @Suppress("UNCHECKED_CAST")
+        series = fSer as List<SeriesItem>
+        @Suppress("UNCHECKED_CAST")
+        vodCats = fVC as List<XtreamCategory>
+        @Suppress("UNCHECKED_CAST")
+        serCats = fSC as List<XtreamCategory>
         loading = false
     }
 
@@ -856,7 +877,7 @@ private fun OnDemandScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    gridItems(filteredVods.take(180)) { v ->
+                    gridItems(filteredVods.take(180), key = { it.streamId }) { v ->
                         CinematicPosterCard(v.name, v.streamIcon, v.rating, isCompact) { onOpenVod(v) }
                     }
                 }
@@ -877,7 +898,7 @@ private fun OnDemandScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    gridItems(filteredSer.take(180)) { s ->
+                    gridItems(filteredSer.take(180), key = { it.seriesId }) { s ->
                         CinematicPosterCard(s.name, s.cover, s.rating, isCompact) { onOpenSeries(s) }
                     }
                 }
@@ -1054,8 +1075,15 @@ private fun PosterRail(
 
 @Composable
 private fun CinematicPosterCard(title: String, imageUrl: String, rating: String, isCompact: Boolean, onClick: () -> Unit) {
+    val ctx = LocalContext.current
     val w = if (isCompact) 130.dp else 156.dp
     val h = if (isCompact) 194.dp else 232.dp
+    val imgReq = remember(imageUrl) {
+        ImageRequest.Builder(ctx)
+            .data(imageUrl)
+            .size(300, 450)
+            .build()
+    }
     Box(
         modifier = Modifier
             .width(w)
@@ -1065,7 +1093,7 @@ private fun CinematicPosterCard(title: String, imageUrl: String, rating: String,
             .tvFocusRing(14.dp)
             .clickable { onClick() }
     ) {
-        AsyncImage(model = imageUrl, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        AsyncImage(model = imgReq, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1124,15 +1152,22 @@ private fun LiveTvScreen(
 
     LaunchedEffect(profile.id) {
         loading = true
-        val rawCh = runCatching { client.getLiveStreams() }.getOrDefault(emptyList())
-        val rawCats = runCatching { client.getLiveCategories() }.getOrDefault(emptyList())
-        channels = rawCh.filter { KidsFilter.isAllowedChannel(it.name, profile) }
-        categories = if (profile.isKids) {
-            val usedIds = channels.map { it.categoryId }.toSet()
-            rawCats.filter { it.categoryId in usedIds }
-        } else {
-            rawCats
+        val (fCh, fCats) = coroutineScope {
+            val dCh = async { runCatching { client.getLiveStreams() }.getOrDefault(emptyList()) }
+            val dCats = async { runCatching { client.getLiveCategories() }.getOrDefault(emptyList()) }
+            val rawCh = dCh.await()
+            val rawCats = dCats.await()
+            withContext(Dispatchers.Default) {
+                val fc = if (profile.isKids) rawCh.filter { KidsFilter.isAllowedChannel(it.name, profile) } else rawCh
+                val fcat = if (profile.isKids) {
+                    val usedIds = fc.map { it.categoryId }.toSet()
+                    rawCats.filter { it.categoryId in usedIds }
+                } else rawCats
+                fc to fcat
+            }
         }
+        channels = fCh
+        categories = fCats
         loading = false
     }
 
@@ -1195,7 +1230,7 @@ private fun LiveTvScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
-            items(shown.take(250)) { ch ->
+            items(shown.take(250), key = { it.streamId }) { ch ->
                 val isFav = profData.favChannels.any { it.streamId == ch.streamId }
                 Row(
                     modifier = Modifier
@@ -1484,6 +1519,7 @@ private fun SettingsScreen(
     onBufferMode: (String) -> Unit,
     onAspectMode: (String) -> Unit,
     onUpdateKidsList: (String, List<String>) -> Unit,
+    onRefreshCatalog: () -> Unit,
     onLogoutAccount: () -> Unit
 ) {
     val kidsProfiles = appState.profiles.filter { it.isKids }
@@ -1526,7 +1562,10 @@ private fun SettingsScreen(
         item {
             Text("Servidor: ${account.server}\nUsuário: ${account.username}", color = LumaColors.Muted, fontSize = 13.sp)
             Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = onLogoutAccount) { Text("Trocar Conta Xtream Codes", color = LumaColors.Danger) }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = onRefreshCatalog) { Text("Atualizar Catálogo") }
+                OutlinedButton(onClick = onLogoutAccount) { Text("Trocar Conta", color = LumaColors.Danger) }
+            }
         }
     }
 }

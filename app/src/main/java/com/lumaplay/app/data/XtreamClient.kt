@@ -13,10 +13,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-class XtreamClient(private var account: XtreamAccount) {
+class XtreamClient(private var account: XtreamAccount, private val cacheDir: File? = null) {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
     private val http = OkHttpClient.Builder()
@@ -43,6 +44,19 @@ class XtreamClient(private var account: XtreamAccount) {
         vodStreamsCache = null
         seriesCatsCache = null
         seriesListCache = null
+        cacheDir?.listFiles { f -> f.name.startsWith("xt_cache_") }?.forEach { it.delete() }
+    }
+
+    private suspend fun fetchCached(cacheKey: String, ttlMs: Long = 30 * 60_000L, url: String): String = withContext(Dispatchers.IO) {
+        val file = cacheDir?.let { File(it, "xt_cache_${account.username.hashCode()}_$cacheKey.json") }
+        if (file != null && file.exists() && (System.currentTimeMillis() - file.lastModified()) < ttlMs) {
+            runCatching { return@withContext file.readText() }
+        }
+        val raw = fetchString(url)
+        if (file != null && raw.isNotBlank()) {
+            runCatching { file.writeText(raw) }
+        }
+        raw
     }
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
@@ -74,14 +88,14 @@ class XtreamClient(private var account: XtreamAccount) {
 
     suspend fun getLiveCategories(): List<XtreamCategory> {
         liveCatsCache?.let { return it }
-        val raw = fetchString(apiUrl(mapOf("action" to "get_live_categories")))
-        return json.decodeFromString<List<XtreamCategory>>(raw).also { liveCatsCache = it }
+        val raw = fetchCached("live_cats", url = apiUrl(mapOf("action" to "get_live_categories")))
+        return withContext(Dispatchers.Default) { json.decodeFromString<List<XtreamCategory>>(raw) }.also { liveCatsCache = it }
     }
 
     suspend fun getLiveStreams(): List<LiveChannel> {
         liveStreamsCache?.let { return it }
-        val raw = fetchString(apiUrl(mapOf("action" to "get_live_streams")))
-        return json.decodeFromString<List<LiveChannel>>(raw).also { liveStreamsCache = it }
+        val raw = fetchCached("live_streams", url = apiUrl(mapOf("action" to "get_live_streams")))
+        return withContext(Dispatchers.Default) { json.decodeFromString<List<LiveChannel>>(raw) }.also { liveStreamsCache = it }
     }
 
     suspend fun getShortEpg(streamId: Int, limit: Int = 5): List<EpgProgram> = runCatching {
@@ -102,26 +116,26 @@ class XtreamClient(private var account: XtreamAccount) {
 
     suspend fun getVodCategories(): List<XtreamCategory> {
         vodCatsCache?.let { return it }
-        val raw = fetchString(apiUrl(mapOf("action" to "get_vod_categories")))
-        return json.decodeFromString<List<XtreamCategory>>(raw).also { vodCatsCache = it }
+        val raw = fetchCached("vod_cats", url = apiUrl(mapOf("action" to "get_vod_categories")))
+        return withContext(Dispatchers.Default) { json.decodeFromString<List<XtreamCategory>>(raw) }.also { vodCatsCache = it }
     }
 
     suspend fun getVodStreams(): List<VodItem> {
         vodStreamsCache?.let { return it }
-        val raw = fetchString(apiUrl(mapOf("action" to "get_vod_streams")))
-        return json.decodeFromString<List<VodItem>>(raw).also { vodStreamsCache = it }
+        val raw = fetchCached("vod_streams", url = apiUrl(mapOf("action" to "get_vod_streams")))
+        return withContext(Dispatchers.Default) { json.decodeFromString<List<VodItem>>(raw) }.also { vodStreamsCache = it }
     }
 
     suspend fun getSeriesCategories(): List<XtreamCategory> {
         seriesCatsCache?.let { return it }
-        val raw = fetchString(apiUrl(mapOf("action" to "get_series_categories")))
-        return json.decodeFromString<List<XtreamCategory>>(raw).also { seriesCatsCache = it }
+        val raw = fetchCached("ser_cats", url = apiUrl(mapOf("action" to "get_series_categories")))
+        return withContext(Dispatchers.Default) { json.decodeFromString<List<XtreamCategory>>(raw) }.also { seriesCatsCache = it }
     }
 
     suspend fun getSeriesList(): List<SeriesItem> {
         seriesListCache?.let { return it }
-        val raw = fetchString(apiUrl(mapOf("action" to "get_series")))
-        return json.decodeFromString<List<SeriesItem>>(raw).also { seriesListCache = it }
+        val raw = fetchCached("ser_list", url = apiUrl(mapOf("action" to "get_series")))
+        return withContext(Dispatchers.Default) { json.decodeFromString<List<SeriesItem>>(raw) }.also { seriesListCache = it }
     }
 
     suspend fun getSeriesDetail(series: SeriesItem): SeriesDetail {
