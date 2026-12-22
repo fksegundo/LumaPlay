@@ -1498,12 +1498,17 @@ private fun SeriesDetailScreen(
 
     LaunchedEffect(series.seriesId, activeSeason, detail?.imdbId, tmdbKey, omdbKey) {
         val dCur = detail ?: return@LaunchedEffect
+        val seasonEps = dCur.episodesBySeason[activeSeason].orEmpty()
+        val absRange = if (seasonEps.isNotEmpty()) {
+            seasonEps.minOf { it.absNum }..seasonEps.maxOf { it.absNum }
+        } else null
         seasonMeta = SkipIntroService.getSeriesSeasonMetadata(
             seriesName = series.name,
             season = activeSeason,
             existingImdb = dCur.imdbId,
             tmdbKey = tmdbKey,
-            omdbKey = omdbKey
+            omdbKey = omdbKey,
+            absRange = absRange
         )
     }
 
@@ -1557,7 +1562,7 @@ private fun SeriesDetailScreen(
             val epKey = "ep_${ep.id}"
             val epDl = remember(epKey, downloadVersion) { downloadManager.findByKey(epKey) }
             val epDlState = remember(epKey, downloadVersion, epDl) { epDl?.let { downloadManager.getProgress(it).state } }
-            val epMeta = seasonMeta?.episodes?.get(ep.episodeNum)
+            val epMeta = seasonMeta?.episodesByAbs?.get(ep.absNum) ?: seasonMeta?.episodes?.get(ep.episodeNum)
             val displayTitle = remember(ep.title, epMeta?.title) {
                 val cur = ep.title.trim()
                 val needsMeta = cur.isBlank() || cur.endsWith("-") || Regex("^Episódio\\s+\\d+$", RegexOption.IGNORE_CASE).matches(cur) ||
