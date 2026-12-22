@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -77,7 +78,16 @@ class KickEmbedActivity : ComponentActivity() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("KICK • @$channel", color = Color(0xFF53FC18))
-                        Button(onClick = { finish() }) { Text("← Sair") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                try {
+                                    startActivity(Intent(Settings.ACTION_CAST_SETTINGS))
+                                } catch (_: Throwable) {
+                                    try { startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) } catch (_: Throwable) {}
+                                }
+                            }) { Text("📺 Espelhar") }
+                            Button(onClick = { finish() }) { Text("← Sair") }
+                        }
                     }
                 }
             }

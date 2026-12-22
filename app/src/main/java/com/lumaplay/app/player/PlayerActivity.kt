@@ -3,6 +3,7 @@ package com.lumaplay.app.player
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -142,6 +143,11 @@ class PlayerActivity : ComponentActivity() {
             var resBadge by remember { mutableStateOf("") }
             var aspectMode by remember { mutableStateOf(store.state.aspectMode) }
             var showOptions by remember { mutableStateOf(false) }
+            var showCastDialog by remember { mutableStateOf(false) }
+            var castDevices by remember { mutableStateOf<List<DlnaDevice>>(emptyList()) }
+            var scanningCast by remember { mutableStateOf(false) }
+            var activeCastDevice by remember { mutableStateOf<DlnaDevice?>(null) }
+            var castStatusMsg by remember { mutableStateOf<String?>(null) }
             var skipSegments by remember { mutableStateOf<List<SkipSegment>>(emptyList()) }
             var activeSkip by remember { mutableStateOf<SkipSegment?>(null) }
             var tracksSnapshot by remember { mutableStateOf(Tracks.EMPTY) }
@@ -258,11 +264,29 @@ class PlayerActivity : ComponentActivity() {
                         }
                     }
 
-                    Button(
-                        onClick = { showOptions = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC1E293B))
-                    ) {
-                        Text("⚙ Opções", color = Color.White, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                showCastDialog = true
+                                scanningCast = true
+                                castStatusMsg = null
+                                scope.launch {
+                                    castDevices = DlnaCaster.discoverDevices()
+                                    scanningCast = false
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (activeCastDevice != null) Color(0xFF0EA5E9) else Color(0xCC1E293B)
+                            )
+                        ) {
+                            Text("📺 Transmitir", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { showOptions = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC1E293B))
+                        ) {
+                            Text("⚙ Opções", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
 
@@ -282,6 +306,90 @@ class PlayerActivity : ComponentActivity() {
                     ) {
                         Text("⏭ ${seg.label}", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                     }
+                }
+
+                // Cast / Screen Mirroring Dialog (DLNA TVs + Android Smart View / Cast)
+                if (showCastDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showCastDialog = false },
+                        containerColor = Color(0xFF121722),
+                        title = { Text("Transmitir / Espelhar para TV", color = Color.White, fontWeight = FontWeight.ExtraBold) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                activeCastDevice?.let { dev ->
+                                    Text("Transmitindo para: ${dev.friendlyName}", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { scope.launch { DlnaCaster.play(dev) } }) { Text("▶") }
+                                        Button(onClick = { scope.launch { DlnaCaster.pause(dev) } }) { Text("⏸") }
+                                        OutlinedButton(onClick = {
+                                            scope.launch {
+                                                DlnaCaster.stop(dev)
+                                                activeCastDevice = null
+                                            }
+                                        }) { Text("Parar", color = Color(0xFFEF4444)) }
+                                    }
+                                }
+
+                                if (scanningCast) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color(0xFF38BDF8))
+                                        Text("Procurando TVs na Wi-Fi (DLNA)...", color = Color(0xFF94A3B8))
+                                    }
+                                } else if (castDevices.isEmpty()) {
+                                    Text("Nenhuma TV DLNA encontrada automaticamente.", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                                } else {
+                                    Text("TVs encontradas na rede:", color = Color(0xFF94A3B8), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    castDevices.forEach { dev ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(Color(0xFF181F2E), RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    castStatusMsg = "Enviando para ${dev.friendlyName}..."
+                                                    scope.launch {
+                                                        val ok = DlnaCaster.castMedia(dev, url, title)
+                                                        if (ok) {
+                                                            activeCastDevice = dev
+                                                            player.pause()
+                                                            castStatusMsg = "Reproduzindo em ${dev.friendlyName}!"
+                                                        } else {
+                                                            castStatusMsg = "TV recusou o stream direto. Tente Espelhar Tela abaixo."
+                                                        }
+                                                    }
+                                                }
+                                                .padding(12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column {
+                                                Text(dev.friendlyName, color = Color.White, fontWeight = FontWeight.Bold)
+                                                Text(dev.host, color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                            }
+                                            Text("Transmitir ▶", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+
+                                castStatusMsg?.let { Text(it, color = Color(0xFF38BDF8), fontSize = 13.sp) }
+
+                                HorizontalDivider(color = Color(0xFF253045))
+                                Button(
+                                    onClick = {
+                                        showCastDialog = false
+                                        runCatching {
+                                            startActivity(Intent(Settings.ACTION_CAST_SETTINGS))
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Espelhar Tela (Smart View / Cast)", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showCastDialog = false }) { Text("Fechar", color = Color(0xFF38BDF8)) }
+                        }
+                    )
                 }
 
                 // Consolidated Player Options Drawer (Audio / Subtitles / Aspect Ratio)
