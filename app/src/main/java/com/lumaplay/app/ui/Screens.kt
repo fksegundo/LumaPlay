@@ -115,6 +115,7 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     profile = prof,
                     activeTab = activeTab,
                     isCompact = isCompact,
+                    showStreaming = appState.enableLiveStreaming && !prof.isKids,
                     onTab = {
                         selectedSeries = null
                         selectedVod = null
@@ -133,6 +134,7 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                 MobileBottomBar(
                     profile = prof,
                     activeTab = activeTab,
+                    showStreaming = appState.enableLiveStreaming && !prof.isKids,
                     onTab = {
                         selectedSeries = null
                         selectedVod = null
@@ -306,6 +308,11 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     appState = appState,
                     onBufferMode = { store.setBufferMode(it); refreshState(); snackMsg = "Buffer salvo" },
                     onAspectMode = { store.setAspectMode(it); refreshState(); snackMsg = "Proporção salva" },
+                    onToggleLiveStreaming = { enabled ->
+                        store.setEnableLiveStreaming(enabled)
+                        refreshState()
+                        snackMsg = if (enabled) "Aba Live Streaming ativada" else "Aba Live Streaming ocultada"
+                    },
                     onUpdateKidsList = { pid, list -> store.updateKidsAllowlist(pid, list); refreshState(); snackMsg = "Allowlist atualizada" },
                     onRefreshCatalog = { client.clearCache(); snackMsg = "Cache limpo — catálogo será recarregado" },
                     onLogoutAccount = {
@@ -344,6 +351,7 @@ private fun AdaptiveTopBar(
     profile: UserProfile,
     activeTab: String,
     isCompact: Boolean,
+    showStreaming: Boolean,
     onTab: (String) -> Unit,
     onSwitchProfile: () -> Unit
 ) {
@@ -367,7 +375,7 @@ private fun AdaptiveTopBar(
                 Spacer(Modifier.width(12.dp))
                 TopTabChip("On Demand", activeTab == "ondemand") { onTab("ondemand") }
                 TopTabChip("TV ao Vivo", activeTab == "live") { onTab("live") }
-                if (!profile.isKids) {
+                if (showStreaming) {
                     TopTabChip("Live Streaming", activeTab == "streaming") { onTab("streaming") }
                 }
             }
@@ -445,7 +453,7 @@ private fun TopIconButton(icon: ImageVector, desc: String, active: Boolean, onCl
 }
 
 @Composable
-private fun MobileBottomBar(profile: UserProfile, activeTab: String, onTab: (String) -> Unit) {
+private fun MobileBottomBar(profile: UserProfile, activeTab: String, showStreaming: Boolean, onTab: (String) -> Unit) {
     NavigationBar(
         containerColor = Color(0xF50B101B),
         tonalElevation = 0.dp
@@ -476,7 +484,7 @@ private fun MobileBottomBar(profile: UserProfile, activeTab: String, onTab: (Str
                 indicatorColor = Color(0x2238BDF8)
             )
         )
-        if (!profile.isKids) {
+        if (showStreaming) {
             NavigationBarItem(
                 selected = activeTab == "streaming",
                 onClick = { onTab("streaming") },
@@ -490,6 +498,8 @@ private fun MobileBottomBar(profile: UserProfile, activeTab: String, onTab: (Str
                     indicatorColor = Color(0x2238BDF8)
                 )
             )
+        }
+        if (!profile.isKids) {
             NavigationBarItem(
                 selected = activeTab == "settings",
                 onClick = { onTab("settings") },
@@ -1518,6 +1528,7 @@ private fun SettingsScreen(
     appState: AppState,
     onBufferMode: (String) -> Unit,
     onAspectMode: (String) -> Unit,
+    onToggleLiveStreaming: (Boolean) -> Unit,
     onUpdateKidsList: (String, List<String>) -> Unit,
     onRefreshCatalog: () -> Unit,
     onLogoutAccount: () -> Unit
@@ -1527,6 +1538,26 @@ private fun SettingsScreen(
 
     LazyColumn(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item { Text("Ajustes", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold) }
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(LumaColors.Card)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Exibir aba Live Streaming", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Habilita Twitch e Kick dentro do app (padrão desativado)", color = LumaColors.Muted, fontSize = 12.sp)
+                }
+                Switch(
+                    checked = appState.enableLiveStreaming,
+                    onCheckedChange = onToggleLiveStreaming
+                )
+            }
+        }
         item {
             Text("Buffer do Player (ExoPlayer)", color = LumaColors.Muted, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {

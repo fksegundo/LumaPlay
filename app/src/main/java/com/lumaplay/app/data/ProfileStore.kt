@@ -182,4 +182,8 @@ class ProfileStore(context: Context) {
     fun setAspectMode(mode: String) {
         if (mode in listOf("fit", "zoom", "fill")) persist(state.copy(aspectMode = mode))
     }
+
+    fun setEnableLiveStreaming(enabled: Boolean) {
+        persist(state.copy(enableLiveStreaming = enabled))
+    }
 }
