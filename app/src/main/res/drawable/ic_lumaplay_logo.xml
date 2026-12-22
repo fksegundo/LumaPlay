@@ -1,17 +1,57 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="256"
     android:viewportHeight="256">
+    <!-- Deep cinematic obsidian background -->
+    <path android:pathData="M0,0h256v256h-256z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0" android:startY="0"
+                android:endX="256" android:endY="256"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#0A0F1F" />
+                <item android:offset="1.0" android:color="#161E38" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Soft outer luminous halo -->
     <path
-        android:fillColor="#0B1020"
-        android:pathData="M0,0h256v256h-256z" />
+        android:fillAlpha="0.16"
+        android:fillColor="#38BDF8"
+        android:pathData="M128,40 A88,88 0 1,1 127.9,40 Z" />
+    <!-- Asymmetric modern prism ring -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M128,60 A68,68 0 1,1 127.9,60 Z"
+        android:pathData="M128,54 A74,74 0 1,1 66,168"
         android:strokeWidth="12"
-        android:strokeColor="#38BDF8" />
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="54" android:startY="54"
+                android:endX="202" android:endY="202"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#6366F1" />
+                <item android:offset="0.55" android:color="#38BDF8" />
+                <item android:offset="1.0" android:color="#22D3EE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Accent light spark dot -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M106,88 L174,128 L106,168 Z" />
+        android:fillColor="#22D3EE"
+        android:pathData="M58,144 A7,7 0 1,1 57.9,144 Z" />
+    <!-- Sculpted play prism -->
+    <path android:pathData="M104,88 C104,82 110,79 115,82 L176,122 C181,125 181,131 176,134 L115,174 C110,177 104,174 104,168 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="104" android:startY="82"
+                android:endX="180" android:endY="174"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FFFFFF" />
+                <item android:offset="1.0" android:color="#BAE6FD" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>
