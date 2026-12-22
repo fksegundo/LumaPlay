@@ -3,20 +3,33 @@
 Versão nativa Android em **Kotlin + Jetpack Compose + Media3 (ExoPlayer)** do **LumaPlay** — 100% standalone (conecta direto no servidor Xtream Codes, funcionando em 4G/5G fora de casa e na Android TV / Google TV / Fire Stick no mesmo APK).
 
 ## Recursos Incluídos
-- **Multi-Perfis** como tela inicial (*Quem está assistindo?*), com favoritos, *Continuar Assistindo* e streamers isolados por perfil.
-- **Perfil Infantil (Kids)** com allowlist curada até 10 anos (editável nas Configurações) e blocklist de segurança.
-- **Top Bar com 3 Contextos:** `On Demand` (sem Hero Banner, com *Continuar Assistindo* + long-press para remover, *Minha Lista*, *Recentes*, número absoluto `Ep. #` em séries), `TV ao Vivo` (★ Favoritos + ícones Imgur sem bloqueio de Referer) e `Live Streaming` (Twitch nativo no ExoPlayer + Kick fullscreen automático).
-- **Player Nativo Media3 / ExoPlayer:** suporta `.m3u8`, `.mp4`, `.mkv`, 4K HDR (badge 4K CinemaScope corrigido), seleção nativa de **Áudio** e **Legendas**, **Proporção de Tela**, **Controle de Buffer** (`DefaultLoadControl`: Rápido / Padrão / Alto) e **Pular Abertura** (AniSkip + IntroDB).
+- **Identidade Visual LumaPlay:** Logo vetorial customizada, wordmark **LUMAPLAY** e ícone único no launcher (compatível com smartphones e Android TV).
+- **Layout Adaptativo:**
+  - **Celular (Retrato):** Top Bar compacta de 1 linha + Bottom Navigation Bar.
+  - **Celular (Paisagem) / Tablet / Android TV:** Top Bar de 1 linha com suporte completo a toque e controle remoto (D-Pad).
+- **Multi-Perfis** como tela inicial (*Quem está assistindo?*), com favoritos, *Continuar Assistindo* (long-press para remover) e preferências isoladas por perfil.
+- **Perfil Infantil (Kids)** com allowlist curada até 10 anos (editável nas Configurações) e blocklist de segurança com regex pré-compilada.
+- **Catálogo Completo & Performance:**
+  - Filtros por categoria, ordenação (Padrão, A–Z, Recentes) e grades responsivas de pôsteres em **Filmes**, **Séries** e **TV ao Vivo**.
+  - Cache em disco de 30 minutos para catálogo, carregamento assíncrono em paralelo e cache de imagens (RAM + 120 MB disco) com remoção de `Referer` para ícones Imgur.
+  - Aba **Live Streaming** (Twitch + Kick) desativada por padrão no Android e ativável em **Configurações**.
+- **Player Nativo Media3 / ExoPlayer:**
+  - Suporte a `.m3u8`, `.mp4`, `.mkv`, 4K HDR (badge 4K CinemaScope), faixas de **Áudio** e **Legendas**, **Proporção de Tela**, **Controle de Buffer** (`DefaultLoadControl`) e **Pular Abertura** (AniSkip + IntroDB).
+  - **Transmitir / Espelhar para TV:** Descoberta automática de TVs **DLNA/UPnP** na Wi-Fi com controles remotos (Play/Pause/Stop) + atalho direto para **Smart View / Cast** do Android.
+  - **Picture-in-Picture (PiP):** Janelinha flutuante automática ao trocar de app (ou pelo botão `⧉ PiP`), com controles remotos de Play/Pause e ±10s.
 
-## Como Gerar o APK
-### Opção 1: Automático na Nuvem (GitHub Actions — sem instalar nada no PC)
-1. Suba este repositório para um repositório no seu GitHub (`git remote add origin ... && git push -u origin main`).
-2. Na aba **Actions** do GitHub, o workflow [build-apk.yml](.github/workflows/build-apk.yml) gera automaticamente o artefato **`LumaPlay-debug-apk`** pronto para instalar no celular ou Android TV!
+## Estrutura do Projeto
+- `app/src/main/java/com/lumaplay/app/data/` — Cliente Xtream com cache em disco, armazenamento de perfis, filtro Kids e serviço Skip Intro.
+- `app/src/main/java/com/lumaplay/app/player/` — `PlayerActivity` (ExoPlayer + PiP + Cast UI), `DlnaCaster` (SSDP/AVTransport) e `KickEmbedActivity`.
+- `app/src/main/java/com/lumaplay/app/ui/` — Telas Compose adaptativas (`Screens.kt`), logo vetorial (`LumaBranding.kt`) e tema (`Theme.kt`).
+- `.github/workflows/build-apk.yml` — Build automático de APK no GitHub Actions.
 
-### Opção 2: Localmente (Android Studio ou Gradle)
-1. Abra a pasta `/home/filons/Documentos/Codigos/lumaplay-android` no **Android Studio** (com JDK 17 e Android SDK 35) e clique em **Build → Build APK(s)**.
-2. Ou via terminal com Gradle 8.9+:
-   ```bash
-   gradle assembleDebug
-   ```
-   O APK será gerado em `app/build/outputs/apk/debug/app-debug.apk`.
+## Como Compilar e Instalar
+```bash
+# Compilar APK de debug localmente (JDK 17 + Gradle 8.9 + Android SDK 35)
+gradle assembleDebug
+
+# Instalar no celular via ADB (USB ou Depuração por Wi-Fi)
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+O APK gerado fica em `app/build/outputs/apk/debug/app-debug.apk`.
