@@ -141,7 +141,8 @@ data class AppState(
     val profiles: List<UserProfile> = emptyList(),
     val profileData: Map<String, ProfileData> = emptyMap(),
     val bufferMode: String = "balanced", // "low" | "balanced" | "high"
-    val aspectMode: String = "fit"       // "fit" | "zoom" | "fill"
+    val aspectMode: String = "fit",      // "fit" | "zoom" | "fill"
+    val enableLiveStreaming: Boolean = false
 )
 
 data class SkipSegment(
