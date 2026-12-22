@@ -30,7 +30,8 @@ object SkipIntroService {
     private data class TmdbShowInfo(
         val id: Int,
         val overview: String,
-        val rating: String
+        val rating: String,
+        val seasonCounts: List<Pair<Int, Int>> // (seasonNumber, episodeCount)
     )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -129,22 +130,30 @@ object SkipIntroService {
         season: String,
         existingImdb: String,
         tmdbKey: String,
-        omdbKey: String
+        omdbKey: String,
+        absRange: IntRange? = null
     ): SeasonMetadata? = withContext(Dispatchers.IO) {
         val tKey = tmdbKey.trim()
         val oKey = omdbKey.trim()
         val clean = cleanTitle(seriesName)
-        val cacheKey = "${clean.lowercase()}|s$season|${if (tKey.isNotEmpty()) "t" else ""}${if (oKey.isNotEmpty()) "o" else ""}"
+        val rangeTag = absRange?.let { "${it.first}-${it.last}" } ?: ""
+        val cacheKey = "${clean.lowercase()}|s$season|r$rangeTag|${if (tKey.isNotEmpty()) "t" else ""}${if (oKey.isNotEmpty()) "o" else ""}"
         seasonMetaCache[cacheKey]?.let { return@withContext it }
 
         val ids = resolveExternalIds(seriesName, existingImdb)
 
         val result = coroutineScope {
             val dPrimary = async {
-                if (tKey.isNotEmpty()) fetchTmdbSeason(clean, season, tKey)
+                if (tKey.isNotEmpty()) fetchTmdbSeason(clean, season, tKey, absRange)
                 else {
-                    val eps = fetchTvMazeSeason(ids.tvmazeId, season)
-                    Triple(ids.tvmazePlot, ids.tvmazeRating, eps)
+                    val (byEp, byAbs) = fetchTvMazeSeason(ids.tvmazeId, season)
+                    SeasonMetadata(
+                        imdbId = ids.imdbId.orEmpty(),
+                        seriesPlot = ids.tvmazePlot,
+                        seriesRating = ids.tvmazeRating,
+                        episodes = byEp,
+                        episodesByAbs = byAbs
+                    )
                 }
             }
             val dOmdb = async {
@@ -152,10 +161,10 @@ object SkipIntroService {
                 else emptyMap()
             }
 
-            val (sPlot, sRating, primaryEps) = dPrimary.await()
+            val primary = dPrimary.await()
             val omdbEps = dOmdb.await()
 
-            val merged = primaryEps.toMutableMap()
+            val merged = primary.episodes.toMutableMap()
             omdbEps.forEach { (epNum, pair) ->
                 val cur = merged[epNum] ?: EpisodeMetadata(title = pair.first)
                 merged[epNum] = cur.copy(
@@ -167,9 +176,10 @@ object SkipIntroService {
 
             SeasonMetadata(
                 imdbId = ids.imdbId.orEmpty(),
-                seriesPlot = sPlot.ifBlank { ids.tvmazePlot },
-                seriesRating = sRating.ifBlank { ids.tvmazeRating },
-                episodes = merged
+                seriesPlot = primary.seriesPlot.ifBlank { ids.tvmazePlot },
+                seriesRating = primary.seriesRating.ifBlank { ids.tvmazeRating },
+                episodes = merged,
+                episodesByAbs = primary.episodesByAbs
             )
         }
 
@@ -177,58 +187,106 @@ object SkipIntroService {
         result
     }
 
-    private fun fetchTmdbSeason(cleanName: String, season: String, apiKey: String): Triple<String, String, Map<Int, EpisodeMetadata>> {
+    private fun fetchTmdbSeason(cleanName: String, season: String, apiKey: String, absRange: IntRange?): SeasonMetadata {
         val key = cleanName.lowercase()
+        val encKey = URLEncoder.encode(apiKey, "UTF-8")
         val show = tmdbCache[key] ?: run {
             val enc = URLEncoder.encode(cleanName, "UTF-8")
-            val raw = getJson("https://api.themoviedb.org/3/search/tv?api_key=${URLEncoder.encode(apiKey, "UTF-8")}&language=pt-BR&query=$enc")
-                ?: return Triple("", "", emptyMap())
+            val raw = getJson("https://api.themoviedb.org/3/search/tv?api_key=$encKey&language=pt-BR&query=$enc")
+                ?: return SeasonMetadata()
+            val firstId = runCatching {
+                json.parseToJsonElement(raw).jsonObject["results"]?.jsonArray?.firstOrNull()
+                    ?.jsonObject?.get("id")?.jsonPrimitive?.intOrNull
+            }.getOrNull() ?: return SeasonMetadata()
+
+            // Fetch show details to get exact season numbers and episode counts for absNum mapping
+            val detailRaw = getJson("https://api.themoviedb.org/3/tv/$firstId?api_key=$encKey&language=pt-BR")
             runCatching {
-                val first = json.parseToJsonElement(raw).jsonObject["results"]?.jsonArray?.firstOrNull()?.jsonObject
-                    ?: return Triple("", "", emptyMap())
-                val id = first["id"]?.jsonPrimitive?.intOrNull ?: return Triple("", "", emptyMap())
-                val ov = first["overview"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val avg = first["vote_average"]?.jsonPrimitive?.doubleOrNull
+                val obj = json.parseToJsonElement(detailRaw ?: raw).jsonObject
+                val ov = obj["overview"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val avg = obj["vote_average"]?.jsonPrimitive?.doubleOrNull
                 val rat = if (avg != null && avg > 0.0) String.format("%.1f", avg) else ""
-                TmdbShowInfo(id, ov, rat).also { tmdbCache[key] = it }
-            }.getOrNull() ?: return Triple("", "", emptyMap())
+                val counts = obj["seasons"]?.jsonArray?.mapNotNull { el ->
+                    val o = el.jsonObject
+                    val sn = o["season_number"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                    val cnt = o["episode_count"]?.jsonPrimitive?.intOrNull ?: 0
+                    if (sn > 0 && cnt > 0) sn to cnt else null
+                }?.sortedBy { it.first } ?: emptyList()
+                TmdbShowInfo(firstId, ov, rat, counts).also { tmdbCache[key] = it }
+            }.getOrNull() ?: return SeasonMetadata()
         }
 
-        val rawSeason = getJson("https://api.themoviedb.org/3/tv/${show.id}/season/$season?api_key=${URLEncoder.encode(apiKey, "UTF-8")}&language=pt-BR")
-            ?: return Triple(show.overview, show.rating, emptyMap())
+        // Determine which TMDB seasons cover the requested season AND the absRange
+        val seasonsToFetch = linkedSetOf<Int>()
+        season.toIntOrNull()?.let { if (it > 0) seasonsToFetch.add(it) }
+        val seasonOffsets = mutableMapOf<Int, Int>() // seasonNum -> starting 0-based abs offset
+        var runningOffset = 0
+        for ((sn, cnt) in show.seasonCounts) {
+            seasonOffsets[sn] = runningOffset
+            val sStart = runningOffset + 1
+            val sEnd = runningOffset + cnt
+            if (absRange != null && sStart <= absRange.last && sEnd >= absRange.first) {
+                seasonsToFetch.add(sn)
+            }
+            runningOffset += cnt
+        }
+        // Cap to avoid excessive calls on huge shows, prioritizing requested + matching range
+        val targetSeasons = seasonsToFetch.take(5)
 
-        val eps = runCatching {
-            val arr = json.parseToJsonElement(rawSeason).jsonObject["episodes"]?.jsonArray ?: return@runCatching emptyMap()
-            arr.mapNotNull { el ->
-                val o = el.jsonObject
-                val num = o["episode_number"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-                val name = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val ov = o["overview"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val avg = o["vote_average"]?.jsonPrimitive?.doubleOrNull
-                val rat = if (avg != null && avg > 0.0) String.format("%.1f", avg) else ""
-                num to EpisodeMetadata(title = name, plot = ov, rating = rat, ratingSource = "TMDB")
-            }.toMap()
-        }.getOrDefault(emptyMap())
+        val byEp = mutableMapOf<Int, EpisodeMetadata>()
+        val byAbs = mutableMapOf<Int, EpisodeMetadata>()
+        val reqSeasonInt = season.toIntOrNull()
 
-        return Triple(show.overview, show.rating, eps)
+        for (sn in targetSeasons) {
+            val rawSeason = getJson("https://api.themoviedb.org/3/tv/${show.id}/season/$sn?api_key=$encKey&language=pt-BR")
+                ?: continue
+            val offset = seasonOffsets[sn] ?: 0
+            runCatching {
+                val arr = json.parseToJsonElement(rawSeason).jsonObject["episodes"]?.jsonArray ?: return@runCatching
+                arr.forEachIndexed { idx, el ->
+                    val o = el.jsonObject
+                    val num = o["episode_number"]?.jsonPrimitive?.intOrNull ?: (idx + 1)
+                    val name = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val ov = o["overview"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val avg = o["vote_average"]?.jsonPrimitive?.doubleOrNull
+                    val rat = if (avg != null && avg > 0.0) String.format("%.1f", avg) else ""
+                    val meta = EpisodeMetadata(title = name, plot = ov, rating = rat, ratingSource = "TMDB")
+                    if (sn == reqSeasonInt) byEp[num] = meta
+                    byAbs[offset + idx + 1] = meta
+                }
+            }
+        }
+
+        return SeasonMetadata(
+            seriesPlot = show.overview,
+            seriesRating = show.rating,
+            episodes = byEp,
+            episodesByAbs = byAbs
+        )
     }
 
-    private fun fetchTvMazeSeason(tvmazeId: Int?, season: String): Map<Int, EpisodeMetadata> {
-        if (tvmazeId == null) return emptyMap()
-        val raw = getJson("https://api.tvmaze.com/shows/$tvmazeId/episodes") ?: return emptyMap()
+    private fun fetchTvMazeSeason(tvmazeId: Int?, season: String): Pair<Map<Int, EpisodeMetadata>, Map<Int, EpisodeMetadata>> {
+        if (tvmazeId == null) return emptyMap<Int, EpisodeMetadata>() to emptyMap()
+        val raw = getJson("https://api.tvmaze.com/shows/$tvmazeId/episodes") ?: return emptyMap<Int, EpisodeMetadata>() to emptyMap()
         return runCatching {
             val arr = json.parseToJsonElement(raw).jsonArray
-            arr.mapNotNull { el ->
+            val byEp = mutableMapOf<Int, EpisodeMetadata>()
+            val byAbs = mutableMapOf<Int, EpisodeMetadata>()
+            var absCounter = 0
+            arr.forEach { el ->
                 val o = el.jsonObject
-                val s = o["season"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                if (s != season) return@mapNotNull null
-                val num = o["number"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                val s = o["season"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                val num = o["number"]?.jsonPrimitive?.intOrNull ?: return@forEach
+                absCounter++
                 val name = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val plot = stripHtml(o["summary"]?.jsonPrimitive?.contentOrNull.orEmpty())
                 val rat = o["rating"]?.jsonObject?.get("average")?.jsonPrimitive?.contentOrNull.orEmpty()
-                num to EpisodeMetadata(title = name, plot = plot, rating = rat, ratingSource = "TVMaze")
-            }.toMap()
-        }.getOrDefault(emptyMap())
+                val meta = EpisodeMetadata(title = name, plot = plot, rating = rat, ratingSource = "TVMaze")
+                byAbs[absCounter] = meta
+                if (s == season) byEp[num] = meta
+            }
+            byEp to byAbs
+        }.getOrDefault(emptyMap<Int, EpisodeMetadata>() to emptyMap())
     }
 
     private fun fetchOmdbSeason(imdbId: String, season: String, apiKey: String): Map<Int, Pair<String, String>> {

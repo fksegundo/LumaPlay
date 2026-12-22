@@ -158,7 +158,8 @@ data class SeasonMetadata(
     val imdbId: String = "",
     val seriesPlot: String = "",
     val seriesRating: String = "",
-    val episodes: Map<Int, EpisodeMetadata> = emptyMap()
+    val episodes: Map<Int, EpisodeMetadata> = emptyMap(),
+    val episodesByAbs: Map<Int, EpisodeMetadata> = emptyMap()
 )
 
 data class SkipSegment(
