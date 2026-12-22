@@ -2,16 +2,18 @@ package com.lumaplay.app.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,11 +21,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,6 +41,7 @@ import kotlinx.coroutines.launch
 fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
 
     var account by remember { mutableStateOf(store.account) }
     var appState by remember { mutableStateOf(store.state) }
@@ -91,51 +96,59 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
 
     val prof = activeProfile!!
     val profData = appState.profileData[prof.id] ?: ProfileData()
+    val inDetail = selectedSeries != null || selectedVod != null
 
-    // 3. Main App Shell (Top Bar + Active Context)
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(LumaColors.Bg)
-            .statusBarsPadding()
-    ) {
-        // Translucent Top Bar (Netflix / Apple TV style)
-        TopNavBar(
-            profile = prof,
-            activeTab = activeTab,
-            onTab = {
-                selectedSeries = null
-                selectedVod = null
-                activeTab = it
-            },
-            onSwitchProfile = {
-                selectedSeries = null
-                selectedVod = null
-                activeProfile = null
+    // 3. Adaptive Shell: Mobile Portrait (1-line Top Bar + Bottom Nav) vs Landscape/Tablet/TV (1-line Top Bar)
+    Scaffold(
+        containerColor = LumaColors.Bg,
+        topBar = {
+            if (!inDetail) {
+                AdaptiveTopBar(
+                    profile = prof,
+                    activeTab = activeTab,
+                    isCompact = isCompact,
+                    onTab = {
+                        selectedSeries = null
+                        selectedVod = null
+                        activeTab = it
+                    },
+                    onSwitchProfile = {
+                        selectedSeries = null
+                        selectedVod = null
+                        activeProfile = null
+                    }
+                )
             }
-        )
-
-        snackMsg?.let { msg ->
-            LaunchedEffect(msg) {
-                kotlinx.coroutines.delay(2400)
-                snackMsg = null
-            }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0EA5E9))
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-            ) {
-                Text(msg, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        },
+        bottomBar = {
+            if (isCompact && !inDetail) {
+                MobileBottomBar(
+                    profile = prof,
+                    activeTab = activeTab,
+                    onTab = {
+                        selectedSeries = null
+                        selectedVod = null
+                        activeTab = it
+                    }
+                )
             }
         }
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0xFF0E1628), LumaColors.Bg, Color(0xFF05070C))
+                    )
+                )
+                .padding(innerPadding)
+        ) {
             when {
                 selectedSeries != null -> SeriesDetailScreen(
                     series = selectedSeries!!,
-                    profile = prof,
                     profData = profData,
+                    isCompact = isCompact,
                     client = client,
                     onBack = { selectedSeries = null },
                     onToggleFav = {
@@ -169,6 +182,7 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                 selectedVod != null -> VodDetailScreen(
                     vod = selectedVod!!,
                     profData = profData,
+                    isCompact = isCompact,
                     onBack = { selectedVod = null },
                     onToggleFav = {
                         store.toggleFavVod(prof.id, selectedVod!!)
@@ -196,6 +210,7 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     profile = prof,
                     profData = profData,
                     subTab = onDemandSub,
+                    isCompact = isCompact,
                     onSubTab = { onDemandSub = it },
                     client = client,
                     onOpenVod = { selectedVod = it },
@@ -270,6 +285,7 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                 )
                 activeTab == "search" -> SearchScreen(
                     profile = prof,
+                    isCompact = isCompact,
                     client = client,
                     onPlayChannel = { ch ->
                         ctx.startActivity(PlayerActivity.createIntent(ctx, "live", client.liveUrl(ch.streamId), ch.name, "TV ao Vivo"))
@@ -290,117 +306,194 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     }
                 )
             }
+
+            // Floating sleek toast pill
+            snackMsg?.let { msg ->
+                LaunchedEffect(msg) {
+                    kotlinx.coroutines.delay(2400)
+                    snackMsg = null
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 18.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xEE0F172A))
+                        .border(1.dp, LumaColors.Accent, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                ) {
+                    Text(msg, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun TopNavBar(
+private fun AdaptiveTopBar(
     profile: UserProfile,
     activeTab: String,
+    isCompact: Boolean,
     onTab: (String) -> Unit,
     onSwitchProfile: () -> Unit
 ) {
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
-
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xD9121926))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .background(Color(0xE6090D16))
+            .statusBarsPadding()
+            .padding(horizontal = if (isCompact) 16.dp else 28.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 18.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Brush.linearGradient(listOf(LumaColors.Indigo, LumaColors.Accent))),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("LP", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                }
-                Text("LumaPlay", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-                if (!isCompact) {
-                    Spacer(Modifier.width(8.dp))
-                    NavTabButton("On Demand", activeTab == "ondemand") { onTab("ondemand") }
-                    NavTabButton("TV ao Vivo", activeTab == "live") { onTab("live") }
-                    if (!profile.isKids) {
-                        NavTabButton("Live Streaming", activeTab == "streaming") { onTab("streaming") }
-                    }
-                }
-            }
+            LumaWordmark(iconSize = if (isCompact) 30.dp else 34.dp, textSizeSp = if (isCompact) 19 else 21)
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                NavTabButton("🔍", activeTab == "search") { onTab("search") }
+            // On Landscape / Tablet / Android TV, context tabs live right in the single-line Top Bar
+            if (!isCompact) {
+                Spacer(Modifier.width(12.dp))
+                TopTabChip("On Demand", activeTab == "ondemand") { onTab("ondemand") }
+                TopTabChip("TV ao Vivo", activeTab == "live") { onTab("live") }
                 if (!profile.isKids) {
-                    NavTabButton("⚙", activeTab == "settings") { onTab("settings") }
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0x18FFFFFF))
-                        .tvFocusRing(999.dp)
-                        .clickable { onSwitchProfile() }
-                        .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier.size(26.dp).clip(CircleShape).background(parseHexColor(profile.colorHex)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(profile.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                    Text(
-                        text = if (profile.isKids) "${profile.name} ★" else profile.name,
-                        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1
-                    )
+                    TopTabChip("Live Streaming", activeTab == "streaming") { onTab("streaming") }
                 }
             }
         }
 
-        if (isCompact) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TopIconButton(Icons.Rounded.Search, "Buscar", activeTab == "search") { onTab("search") }
+            if (!isCompact && !profile.isKids) {
+                TopIconButton(Icons.Rounded.Settings, "Configurações", activeTab == "settings") { onTab("settings") }
+            }
             Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0x1AFFFFFF))
+                    .tvFocusRing(999.dp)
+                    .clickable { onSwitchProfile() }
+                    .padding(start = 4.dp, end = if (isCompact) 10.dp else 12.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                NavTabButton("On Demand", activeTab == "ondemand") { onTab("ondemand") }
-                NavTabButton("TV ao Vivo", activeTab == "live") { onTab("live") }
-                if (!profile.isKids) {
-                    NavTabButton("Live Streaming", activeTab == "streaming") { onTab("streaming") }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(parseHexColor(profile.colorHex)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(profile.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
                 }
+                Text(
+                    text = if (profile.isKids) "${profile.name} ★" else profile.name,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
             }
         }
     }
 }
 
 @Composable
-private fun NavTabButton(label: String, active: Boolean, onClick: () -> Unit) {
-    Box(
+private fun TopTabChip(label: String, active: Boolean, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (active) Color(0x3338BDF8) else Color.Transparent)
+            .background(if (active) Color(0x2238BDF8) else Color.Transparent)
             .tvFocusRing(10.dp)
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
         Text(
             text = label,
             color = if (active) Color.White else LumaColors.Muted,
             fontWeight = FontWeight.Bold,
-            fontSize = 14.sp
+            fontSize = 15.sp
         )
+    }
+}
+
+@Composable
+private fun TopIconButton(icon: ImageVector, desc: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(if (active) Color(0x3338BDF8) else Color(0x14FFFFFF))
+            .tvFocusRing(999.dp)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = desc, tint = if (active) LumaColors.Accent else Color.White, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun MobileBottomBar(profile: UserProfile, activeTab: String, onTab: (String) -> Unit) {
+    NavigationBar(
+        containerColor = Color(0xF50B101B),
+        tonalElevation = 0.dp
+    ) {
+        NavigationBarItem(
+            selected = activeTab == "ondemand",
+            onClick = { onTab("ondemand") },
+            icon = { Icon(Icons.Rounded.Movie, contentDescription = "On Demand") },
+            label = { Text("On Demand", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = LumaColors.Accent,
+                selectedTextColor = LumaColors.Accent,
+                unselectedIconColor = LumaColors.Muted,
+                unselectedTextColor = LumaColors.Muted,
+                indicatorColor = Color(0x2238BDF8)
+            )
+        )
+        NavigationBarItem(
+            selected = activeTab == "live",
+            onClick = { onTab("live") },
+            icon = { Icon(Icons.Rounded.LiveTv, contentDescription = "TV ao Vivo") },
+            label = { Text("TV ao Vivo", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = LumaColors.Accent,
+                selectedTextColor = LumaColors.Accent,
+                unselectedIconColor = LumaColors.Muted,
+                unselectedTextColor = LumaColors.Muted,
+                indicatorColor = Color(0x2238BDF8)
+            )
+        )
+        if (!profile.isKids) {
+            NavigationBarItem(
+                selected = activeTab == "streaming",
+                onClick = { onTab("streaming") },
+                icon = { Icon(Icons.Rounded.Sensors, contentDescription = "Streaming") },
+                label = { Text("Streaming", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = LumaColors.Accent,
+                    selectedTextColor = LumaColors.Accent,
+                    unselectedIconColor = LumaColors.Muted,
+                    unselectedTextColor = LumaColors.Muted,
+                    indicatorColor = Color(0x2238BDF8)
+                )
+            )
+            NavigationBarItem(
+                selected = activeTab == "settings",
+                onClick = { onTab("settings") },
+                icon = { Icon(Icons.Rounded.Settings, contentDescription = "Config") },
+                label = { Text("Ajustes", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = LumaColors.Accent,
+                    selectedTextColor = LumaColors.Accent,
+                    unselectedIconColor = LumaColors.Muted,
+                    unselectedTextColor = LumaColors.Muted,
+                    indicatorColor = Color(0x2238BDF8)
+                )
+            )
+        }
     }
 }
 
@@ -413,18 +506,26 @@ private fun AccountSetupScreen(initial: XtreamAccount, onConnected: (XtreamAccou
     var loading by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
 
-    Box(Modifier.fillMaxSize().background(LumaColors.Bg).padding(24.dp), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(Color(0xFF10192E), LumaColors.Bg)))
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 460.dp)
+                .widthIn(max = 440.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(22.dp))
                 .background(LumaColors.Surface)
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .border(1.dp, LumaColors.Border, RoundedCornerShape(22.dp))
+                .padding(26.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("LumaPlay — Conectar Xtream Codes", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-            Text("Funciona standalone no celular (4G/5G) e na Android TV.", color = LumaColors.Muted, fontSize = 13.sp)
+            LumaWordmark(iconSize = 42.dp, textSizeSp = 26)
+            Text("Conecte sua conta Xtream Codes", color = LumaColors.Muted, fontSize = 14.sp)
 
             OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("URL do Servidor (http://...:8080)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Usuário") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -434,6 +535,7 @@ private fun AccountSetupScreen(initial: XtreamAccount, onConnected: (XtreamAccou
 
             Button(
                 enabled = !loading,
+                shape = RoundedCornerShape(12.dp),
                 onClick = {
                     val acc = XtreamAccount(server.trim(), user.trim(), pass.trim())
                     if (!acc.isValid) { err = "Preencha todos os campos."; return@Button }
@@ -446,9 +548,9 @@ private fun AccountSetupScreen(initial: XtreamAccount, onConnected: (XtreamAccou
                         if (ok) onConnected(acc) else if (err == null) err = "Usuário ou senha inválidos."
                     }
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
-                Text(if (loading) "Validando..." else "Entrar", fontWeight = FontWeight.Bold)
+                Text(if (loading) "Conectando..." else "Entrar", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
         }
     }
@@ -468,96 +570,141 @@ private fun ProfileSelectorScreen(
     val colors = listOf("#3B82F6", "#8B5CF6", "#06B6D4", "#10B981", "#F59E0B", "#EC4899")
     var chosenColor by remember { mutableStateOf(colors.first()) }
 
-    Box(Modifier.fillMaxSize().background(LumaColors.Bg).padding(24.dp), contentAlignment = Alignment.Center) {
-        if (creating) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 440.dp)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(LumaColors.Surface)
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text(if (profiles.isEmpty()) "Crie seu primeiro perfil" else "Novo Perfil", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-                OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("Nome do perfil") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(Color(0xFF10192E), LumaColors.Bg)))
+            .statusBarsPadding()
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Box(modifier = Modifier.padding(top = 6.dp)) {
+            LumaWordmark(iconSize = 32.dp, textSizeSp = 21)
+        }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    FilterChip(selected = !isKids, onClick = { isKids = false }, label = { Text("Adulto") }, modifier = Modifier.weight(1f))
-                    FilterChip(selected = isKids, onClick = { isKids = true; chosenColor = "#F59E0B" }, label = { Text("★ Infantil (Allowlist)") }, modifier = Modifier.weight(1f))
-                }
+        Box(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            if (creating) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(LumaColors.Surface)
+                        .border(1.dp, LumaColors.Border, RoundedCornerShape(22.dp))
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(if (profiles.isEmpty()) "Crie seu primeiro perfil" else "Novo Perfil", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+                    OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("Nome do perfil") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    colors.forEach { hex ->
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(parseHexColor(hex))
-                                .tvFocusRing(999.dp)
-                                .clickable { chosenColor = hex }
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilterChip(selected = !isKids, onClick = { isKids = false }, label = { Text("Adulto") }, modifier = Modifier.weight(1f))
+                        FilterChip(selected = isKids, onClick = { isKids = true; chosenColor = "#F59E0B" }, label = { Text("★ Infantil") }, modifier = Modifier.weight(1f))
                     }
-                }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { if (newName.isNotBlank()) onCreate(newName, chosenColor, isKids) },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Criar e Entrar") }
-                    if (profiles.isNotEmpty()) {
-                        OutlinedButton(onClick = { creating = false }) { Text("Cancelar") }
-                    }
-                }
-            }
-        } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                Text(if (manage) "Remover qual perfil?" else "Quem está assistindo?", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    items(profiles) { p ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .tvFocusRing(16.dp)
-                                .clickable { if (manage) { onDelete(p.id); manage = false } else onSelect(p) }
-                                .padding(12.dp)
-                        ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        colors.forEach { hex ->
                             Box(
-                                modifier = Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)).background(parseHexColor(p.colorHex)),
-                                contentAlignment = Alignment.Center
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(parseHexColor(hex))
+                                    .border(if (chosenColor == hex) 3.dp else 0.dp, Color.White, CircleShape)
+                                    .clickable { chosenColor = hex }
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { if (newName.isNotBlank()) onCreate(newName, chosenColor, isKids) },
+                            modifier = Modifier.weight(1f).height(46.dp)
+                        ) { Text("Criar e Entrar", fontWeight = FontWeight.Bold) }
+                        if (profiles.isNotEmpty()) {
+                            OutlinedButton(onClick = { creating = false }, modifier = Modifier.height(46.dp)) { Text("Cancelar") }
+                        }
+                    }
+                }
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(26.dp)) {
+                    Text(
+                        if (manage) "Remover qual perfil?" else "Quem está assistindo?",
+                        color = Color.White,
+                        fontSize = 27.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                        items(profiles) { p ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .tvFocusRing(18.dp)
+                                    .clickable { if (manage) { onDelete(p.id); manage = false } else onSelect(p) }
+                                    .padding(12.dp)
                             ) {
-                                Text(p.name.take(1).uppercase(), color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold)
+                                Box(
+                                    modifier = Modifier
+                                        .size(92.dp)
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .background(parseHexColor(p.colorHex)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(p.name.take(1).uppercase(), color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(p.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                if (p.isKids) {
+                                    Text(
+                                        "KIDS",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier
+                                            .padding(top = 3.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Brush.horizontalGradient(listOf(Color(0xFFF59E0B), Color(0xFFEC4899))))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                                if (manage) Text("✕ Remover", color = LumaColors.Danger, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                             }
-                            Spacer(Modifier.height(8.dp))
-                            Text(p.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            if (p.isKids) Text("KIDS", color = LumaColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                            if (manage) Text("✕ Remover", color = LumaColors.Danger, fontSize = 12.sp)
+                        }
+                        item {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .tvFocusRing(18.dp)
+                                    .clickable { manage = false; creating = true }
+                                    .padding(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(92.dp)
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .background(Color(0x16FFFFFF)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Novo Perfil", tint = LumaColors.Muted, modifier = Modifier.size(38.dp))
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text("Novo Perfil", color = LumaColors.Muted, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            }
                         }
                     }
-                    item {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .tvFocusRing(16.dp)
-                                .clickable { manage = false; creating = true }
-                                .padding(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)).background(LumaColors.Card),
-                                contentAlignment = Alignment.Center
-                            ) { Text("+", color = LumaColors.Muted, fontSize = 42.sp) }
-                            Spacer(Modifier.height(8.dp))
-                            Text("Novo Perfil", color = LumaColors.Muted, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        }
+                    OutlinedButton(onClick = { manage = !manage }, shape = RoundedCornerShape(999.dp)) {
+                        Text(if (manage) "Concluir" else "Gerenciar Perfis")
                     }
-                }
-                OutlinedButton(onClick = { manage = !manage }) {
-                    Text(if (manage) "Concluir" else "Gerenciar Perfis")
                 }
             }
         }
+
+        Spacer(Modifier.height(4.dp))
     }
 }
 
@@ -567,6 +714,7 @@ private fun OnDemandScreen(
     profile: UserProfile,
     profData: ProfileData,
     subTab: String,
+    isCompact: Boolean,
     onSubTab: (String) -> Unit,
     client: XtreamClient,
     onOpenVod: (VodItem) -> Unit,
@@ -610,47 +758,96 @@ private fun OnDemandScreen(
     val showVod = subTab == "all" || subTab == "vod"
     val showSer = subTab == "all" || subTab == "series"
     val cont = profData.continueWatching.filter { (showVod && it.type == "vod") || (showSer && it.type == "series") }
+    val hPad = if (isCompact) 16.dp else 28.dp
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-        contentPadding = PaddingValues(bottom = 28.dp)
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp)
     ) {
+        // Sleek Filter Pills (Tudo / Filmes / Séries)
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.padding(horizontal = hPad),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 listOf("all" to "Tudo", "vod" to "Filmes", "series" to "Séries").forEach { (id, lbl) ->
-                    FilterChip(selected = subTab == id, onClick = { onSubTab(id) }, label = { Text(lbl) })
+                    val selected = subTab == id
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) Color.White else Color(0x18FFFFFF))
+                            .tvFocusRing(999.dp)
+                            .clickable { onSubTab(id) }
+                            .padding(horizontal = 18.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            lbl,
+                            color = if (selected) Color(0xFF070A10) else Color(0xFFCBD5E1),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                    }
                 }
             }
         }
 
+        // Rail 1: Continuar Assistindo (Cinematic 16:9 cards with center Play overlay)
         if (cont.isNotEmpty()) {
             item {
-                Text("Continuar Assistindo  •  Segure para remover", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Spacer(Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(cont) { e ->
-                        val pct = if (e.durationSec > 0) (e.positionSec.toFloat() / e.durationSec.toFloat()).coerceIn(0f, 1f) else 0f
-                        Box(
-                            modifier = Modifier
-                                .width(240.dp)
-                                .height(136.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(LumaColors.Card)
-                                .tvFocusRing(14.dp)
-                                .combinedClickable(
-                                    onClick = { onResumeContinue(e) },
-                                    onLongClick = { removeTarget = e }
-                                )
-                        ) {
-                            AsyncImage(model = e.poster, contentDescription = e.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE06090F)))))
-                            Column(Modifier.align(Alignment.BottomStart).padding(10.dp)) {
-                                Text(e.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val sub = if (e.type == "series") "T${e.season}E${e.episodeNum}" + (if (e.absNum > 0) " • Ep. #${e.absNum}" else "") else "Filme"
-                                Text(sub, color = Color(0xFFCBD5E1), fontSize = 12.sp)
-                                Spacer(Modifier.height(5.dp))
-                                LinearProgressIndicator(progress = { pct }, color = LumaColors.Accent, trackColor = Color(0x44FFFFFF), modifier = Modifier.fillMaxWidth().height(4.dp))
+                Column {
+                    Row(
+                        modifier = Modifier.padding(horizontal = hPad),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Continuar Assistindo", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                        Text("• segure para remover", color = LumaColors.Muted, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = hPad),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(cont) { e ->
+                            val pct = if (e.durationSec > 0) (e.positionSec.toFloat() / e.durationSec.toFloat()).coerceIn(0f, 1f) else 0f
+                            Box(
+                                modifier = Modifier
+                                    .width(if (isCompact) 248.dp else 290.dp)
+                                    .height(if (isCompact) 142.dp else 164.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(LumaColors.Card)
+                                    .tvFocusRing(14.dp)
+                                    .combinedClickable(
+                                        onClick = { onResumeContinue(e) },
+                                        onLongClick = { removeTarget = e }
+                                    )
+                            ) {
+                                AsyncImage(model = e.poster, contentDescription = e.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x22000000), Color(0xEE05080F)))))
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xAA070A10))
+                                        .border(1.5.dp, Color.White, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Continuar", tint = Color.White, modifier = Modifier.size(26.dp))
+                                }
+                                Column(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+                                    Text(e.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val sub = if (e.type == "series") "T${e.season}E${e.episodeNum}" + (if (e.absNum > 0) " • Ep. #${e.absNum}" else "") else "Filme"
+                                    Text(sub, color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                                    Spacer(Modifier.height(6.dp))
+                                    LinearProgressIndicator(
+                                        progress = { pct },
+                                        color = LumaColors.Accent,
+                                        trackColor = Color(0x44FFFFFF),
+                                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                                    )
+                                }
                             }
                         }
                     }
@@ -658,39 +855,44 @@ private fun OnDemandScreen(
             }
         }
 
+        // Rail 2: Minha Lista
         val mySer = if (showSer) profData.favSeries else emptyList()
         val myVod = if (showVod) profData.favVods else emptyList()
         if (mySer.isNotEmpty() || myVod.isNotEmpty()) {
             item {
-                Text("Minha Lista", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Spacer(Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(mySer) { s -> PosterTile(s.name, s.cover, s.rating) { onOpenSeries(s) } }
-                    items(myVod) { v -> PosterTile(v.name, v.streamIcon, v.rating) { onOpenVod(v) } }
+                PosterRail("Minha Lista", hPad) {
+                    items(mySer) { s -> CinematicPosterCard(s.name, s.cover, s.rating, isCompact) { onOpenSeries(s) } }
+                    items(myVod) { v -> CinematicPosterCard(v.name, v.streamIcon, v.rating, isCompact) { onOpenVod(v) } }
                 }
             }
         }
 
+        // Rail 3: Séries em Destaque
         if (showSer && series.isNotEmpty()) {
             item {
-                Text("Séries em Destaque", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Spacer(Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(series.sortedByDescending { it.lastModified.toLongOrNull() ?: 0L }.take(24)) { s ->
-                        PosterTile(s.name, s.cover, s.rating) { onOpenSeries(s) }
-                    }
+                val latestSer = remember(series) { series.sortedByDescending { it.lastModified.toLongOrNull() ?: 0L }.take(24) }
+                PosterRail("Séries em Destaque", hPad) {
+                    items(latestSer) { s -> CinematicPosterCard(s.name, s.cover, s.rating, isCompact) { onOpenSeries(s) } }
                 }
             }
         }
 
+        // Rail 4: Filmes Adicionados Recentemente
         if (showVod && vods.isNotEmpty()) {
             item {
-                Text("Filmes Adicionados Recentemente", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Spacer(Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(vods.sortedByDescending { it.added.toLongOrNull() ?: 0L }.take(24)) { v ->
-                        PosterTile(v.name, v.streamIcon, v.rating) { onOpenVod(v) }
-                    }
+                val latestVod = remember(vods) { vods.sortedByDescending { it.added.toLongOrNull() ?: 0L }.take(24) }
+                PosterRail("Filmes Adicionados Recentemente", hPad) {
+                    items(latestVod) { v -> CinematicPosterCard(v.name, v.streamIcon, v.rating, isCompact) { onOpenVod(v) } }
+                }
+            }
+        }
+
+        // Rail 5: Melhor Avaliados
+        if (showVod && vods.isNotEmpty()) {
+            item {
+                val topVod = remember(vods) { vods.sortedByDescending { it.rating.toFloatOrNull() ?: 0f }.take(20) }
+                PosterRail("Melhor Avaliados", hPad) {
+                    items(topVod) { v -> CinematicPosterCard(v.name, v.streamIcon, v.rating, isCompact) { onOpenVod(v) } }
                 }
             }
         }
@@ -698,25 +900,81 @@ private fun OnDemandScreen(
 }
 
 @Composable
-private fun PosterTile(title: String, imageUrl: String, rating: String, onClick: () -> Unit) {
-    Column(
+private fun PosterRail(
+    title: String,
+    hPad: androidx.compose.ui.unit.Dp,
+    content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit
+) {
+    Column {
+        Text(
+            text = title,
+            color = Color.White,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 18.sp,
+            modifier = Modifier.padding(horizontal = hPad)
+        )
+        Spacer(Modifier.height(10.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = hPad),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun CinematicPosterCard(title: String, imageUrl: String, rating: String, isCompact: Boolean, onClick: () -> Unit) {
+    val w = if (isCompact) 130.dp else 156.dp
+    val h = if (isCompact) 194.dp else 232.dp
+    Box(
         modifier = Modifier
-            .width(136.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .width(w)
+            .height(h)
+            .clip(RoundedCornerShape(14.dp))
             .background(LumaColors.Card)
-            .tvFocusRing(12.dp)
+            .tvFocusRing(14.dp)
             .clickable { onClick() }
     ) {
-        Box(Modifier.fillMaxWidth().height(198.dp).background(Color(0xFF0D121C))) {
-            AsyncImage(model = imageUrl, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            if (rating.isNotBlank()) {
-                Text(
-                    "★ $rating", color = LumaColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(6.dp).background(Color(0xCC090C12), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp)
+        AsyncImage(model = imageUrl, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.Transparent,
+                            0.58f to Color.Transparent,
+                            1.0f to Color(0xF005080F)
+                        )
+                    )
                 )
-            }
+        )
+        if (rating.isNotBlank()) {
+            Text(
+                text = "★ $rating",
+                color = LumaColors.Gold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(7.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xCC070A10))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
         }
-        Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(8.dp))
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            lineHeight = 16.sp,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(horizontal = 9.dp, vertical = 9.dp)
+        )
     }
 }
 
@@ -746,7 +1004,7 @@ private fun LiveTvScreen(
 
     val shown = if (filterFav) profData.favChannels.filter { KidsFilter.isAllowedChannel(it.name, profile) } else channels
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 12.dp)) {
             FilterChip(selected = filterFav, onClick = { filterFav = true }, label = { Text("★ Favoritos (${profData.favChannels.size})") })
             FilterChip(selected = !filterFav, onClick = { filterFav = false }, label = { Text("Todos (${channels.size})") })
@@ -757,18 +1015,22 @@ private fun LiveTvScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(LumaColors.Card)
-                        .tvFocusRing(12.dp)
+                        .tvFocusRing(14.dp)
                         .clickable { onPlayChannel(ch) }
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    AsyncImage(model = ch.streamIcon, contentDescription = ch.name, contentScale = ContentScale.Fit, modifier = Modifier.size(52.dp, 36.dp))
+                    AsyncImage(model = ch.streamIcon, contentDescription = ch.name, contentScale = ContentScale.Fit, modifier = Modifier.size(54.dp, 38.dp))
                     Text(ch.name, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { onToggleFav(ch) }) {
-                        Text(if (isFav) "★" else "☆", color = if (isFav) LumaColors.Gold else LumaColors.Muted, fontSize = 20.sp)
+                    IconButton(onClick = { onToggleFav(ch) }) {
+                        Icon(
+                            if (isFav) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                            contentDescription = "Favoritar",
+                            tint = if (isFav) LumaColors.Gold else LumaColors.Muted
+                        )
                     }
                 }
             }
@@ -777,23 +1039,61 @@ private fun LiveTvScreen(
 }
 
 @Composable
-private fun VodDetailScreen(vod: VodItem, profData: ProfileData, onBack: () -> Unit, onToggleFav: () -> Unit, onPlay: (Long) -> Unit) {
+private fun VodDetailScreen(
+    vod: VodItem,
+    profData: ProfileData,
+    isCompact: Boolean,
+    onBack: () -> Unit,
+    onToggleFav: () -> Unit,
+    onPlay: (Long) -> Unit
+) {
     val prog = profData.continueWatching.find { it.entryId == "vod:${vod.streamId}" }
     val isFav = profData.favVods.any { it.streamId == vod.streamId }
 
-    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        OutlinedButton(onClick = onBack) { Text("← Voltar") }
-        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            AsyncImage(model = vod.streamIcon, contentDescription = vod.name, contentScale = ContentScale.Crop, modifier = Modifier.size(150.dp, 220.dp).clip(RoundedCornerShape(12.dp)))
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
-                Text(vod.name, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-                if (vod.rating.isNotBlank()) Text("★ ${vod.rating}", color = LumaColors.Gold, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp)
+    ) {
+        item {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.clip(CircleShape).background(Color(0x22FFFFFF))
+            ) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = Color.White) }
+        }
+        item {
+            if (isCompact) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    AsyncImage(model = vod.streamIcon, contentDescription = vod.name, contentScale = ContentScale.Crop, modifier = Modifier.size(180.dp, 266.dp).clip(RoundedCornerShape(16.dp)))
+                    Text(vod.name, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
+                    if (vod.rating.isNotBlank()) Text("★ ${vod.rating}", color = LumaColors.Gold, fontWeight = FontWeight.Bold)
                     if (prog != null) {
-                        Button(onClick = { onPlay(prog.positionSec) }) { Text("▶ Continuar") }
+                        Button(onClick = { onPlay(prog.positionSec) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                            Text("▶ Continuar Assistindo", fontWeight = FontWeight.Bold)
+                        }
                     }
-                    Button(onClick = { onPlay(0L) }) { Text(if (prog != null) "Do Início" else "▶ Assistir") }
-                    OutlinedButton(onClick = onToggleFav) { Text(if (isFav) "★ Na Lista" else "+ Minha Lista") }
+                    Button(
+                        onClick = { onPlay(0L) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = if (prog != null) ButtonDefaults.buttonColors(containerColor = LumaColors.Card) else ButtonDefaults.buttonColors(),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) { Text(if (prog != null) "Assistir do Início" else "▶ Assistir Agora", fontWeight = FontWeight.Bold) }
+                    OutlinedButton(onClick = onToggleFav, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(46.dp)) {
+                        Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista")
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    AsyncImage(model = vod.streamIcon, contentDescription = vod.name, contentScale = ContentScale.Crop, modifier = Modifier.size(180.dp, 266.dp).clip(RoundedCornerShape(16.dp)))
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
+                        Text(vod.name, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+                        if (vod.rating.isNotBlank()) Text("★ ${vod.rating}", color = LumaColors.Gold, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (prog != null) Button(onClick = { onPlay(prog.positionSec) }) { Text("▶ Continuar") }
+                            Button(onClick = { onPlay(0L) }) { Text(if (prog != null) "Do Início" else "▶ Assistir") }
+                            OutlinedButton(onClick = onToggleFav) { Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista") }
+                        }
+                    }
                 }
             }
         }
@@ -803,8 +1103,8 @@ private fun VodDetailScreen(vod: VodItem, profData: ProfileData, onBack: () -> U
 @Composable
 private fun SeriesDetailScreen(
     series: SeriesItem,
-    profile: UserProfile,
     profData: ProfileData,
+    isCompact: Boolean,
     client: XtreamClient,
     onBack: () -> Unit,
     onToggleFav: () -> Unit,
@@ -827,18 +1127,33 @@ private fun SeriesDetailScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(bottom = 28.dp)
+        contentPadding = PaddingValues(vertical = 16.dp)
     ) {
-        item { OutlinedButton(onClick = onBack) { Text("← Voltar") } }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                AsyncImage(model = series.cover, contentDescription = series.name, contentScale = ContentScale.Crop, modifier = Modifier.size(130.dp, 190.dp).clip(RoundedCornerShape(12.dp)))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                    Text(series.name, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+            IconButton(onClick = onBack, modifier = Modifier.clip(CircleShape).background(Color(0x22FFFFFF))) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = Color.White)
+            }
+        }
+        item {
+            if (isCompact) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    AsyncImage(model = series.cover, contentDescription = series.name, contentScale = ContentScale.Crop, modifier = Modifier.size(160.dp, 236.dp).clip(RoundedCornerShape(16.dp)))
+                    Text(series.name, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
                     if (d.plot.isNotBlank()) Text(d.plot, color = LumaColors.Muted, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                    OutlinedButton(onClick = onToggleFav) { Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista") }
+                    OutlinedButton(onClick = onToggleFav, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista")
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    AsyncImage(model = series.cover, contentDescription = series.name, contentScale = ContentScale.Crop, modifier = Modifier.size(150.dp, 220.dp).clip(RoundedCornerShape(16.dp)))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                        Text(series.name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                        if (d.plot.isNotBlank()) Text(d.plot, color = LumaColors.Muted, fontSize = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        OutlinedButton(onClick = onToggleFav) { Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista") }
+                    }
                 }
             }
         }
@@ -854,9 +1169,9 @@ private fun SeriesDetailScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(LumaColors.Card)
-                    .tvFocusRing(12.dp)
+                    .tvFocusRing(14.dp)
                     .clickable { onPlayEpisode(d, ep, if (prog != null && !prog.completed) prog.positionSec else 0L) }
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -887,13 +1202,13 @@ private fun LiveStreamingScreen(
     var platform by remember { mutableStateOf("twitch") }
     var channel by remember { mutableStateOf("") }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("Live Streaming — ${profile.name}", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("Live Streaming — ${profile.name}", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             FilterChip(selected = platform == "twitch", onClick = { platform = "twitch" }, label = { Text("Twitch") })
             FilterChip(selected = platform == "kick", onClick = { platform = "kick" }, label = { Text("Kick") })
-            OutlinedTextField(value = channel, onValueChange = { channel = it }, label = { Text("Canal (ex: gaules)") }, singleLine = true, modifier = Modifier.weight(1f))
-            Button(onClick = { if (channel.isNotBlank()) { onAdd(platform, channel); channel = "" } }) { Text("+ Add") }
+            OutlinedTextField(value = channel, onValueChange = { channel = it }, label = { Text("Canal") }, singleLine = true, modifier = Modifier.weight(1f))
+            Button(onClick = { if (channel.isNotBlank()) { onAdd(platform, channel); channel = "" } }) { Text("+") }
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(streamers) { s ->
@@ -912,9 +1227,9 @@ private fun LiveStreamingScreen(
                         )
                         Text("@${s.channel}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onWatch(s) }) { Text("▶ Assistir") }
-                        OutlinedButton(onClick = { onRemove(s.platform, s.channel) }) { Text("Remover") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(onClick = { onWatch(s) }) { Text("▶") }
+                        OutlinedButton(onClick = { onRemove(s.platform, s.channel) }) { Text("✕") }
                     }
                 }
             }
@@ -925,6 +1240,7 @@ private fun LiveStreamingScreen(
 @Composable
 private fun SearchScreen(
     profile: UserProfile,
+    isCompact: Boolean,
     client: XtreamClient,
     onPlayChannel: (LiveChannel) -> Unit,
     onOpenVod: (VodItem) -> Unit,
@@ -943,23 +1259,21 @@ private fun SearchScreen(
         serHits = runCatching { client.getSeriesList() }.getOrDefault(emptyList()).filter { KidsFilter.isAllowedTitle(it.name, profile) && it.name.lowercase().contains(q) }.take(15)
     }
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Buscar canais, filmes ou séries...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         if (serHits.isNotEmpty()) {
             item {
-                Text("Séries (${serHits.size})", color = Color.White, fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
-                    items(serHits) { s -> PosterTile(s.name, s.cover, s.rating) { onOpenSeries(s) } }
+                PosterRail("Séries (${serHits.size})", 0.dp) {
+                    items(serHits) { s -> CinematicPosterCard(s.name, s.cover, s.rating, isCompact) { onOpenSeries(s) } }
                 }
             }
         }
         if (vodHits.isNotEmpty()) {
             item {
-                Text("Filmes (${vodHits.size})", color = Color.White, fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
-                    items(vodHits) { v -> PosterTile(v.name, v.streamIcon, v.rating) { onOpenVod(v) } }
+                PosterRail("Filmes (${vodHits.size})", 0.dp) {
+                    items(vodHits) { v -> CinematicPosterCard(v.name, v.streamIcon, v.rating, isCompact) { onOpenVod(v) } }
                 }
             }
         }
@@ -967,7 +1281,7 @@ private fun SearchScreen(
             item { Text("Canais (${liveHits.size})", color = Color.White, fontWeight = FontWeight.Bold) }
             items(liveHits) { ch ->
                 Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(LumaColors.Card).clickable { onPlayChannel(ch) }.padding(12.dp),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LumaColors.Card).clickable { onPlayChannel(ch) }.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     AsyncImage(model = ch.streamIcon, contentDescription = ch.name, modifier = Modifier.size(44.dp, 30.dp))
@@ -991,11 +1305,11 @@ private fun SettingsScreen(
     var newTerm by remember { mutableStateOf("") }
 
     LazyColumn(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        item { Text("Configurações — LumaPlay", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold) }
+        item { Text("Ajustes", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold) }
         item {
             Text("Buffer do Player (ExoPlayer)", color = LumaColors.Muted, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                listOf("low" to "⚡ Rápido", "balanced" to "Padrão", "high" to "Alto (Anti-Trava)").forEach { (id, lbl) ->
+                listOf("low" to "⚡ Rápido", "balanced" to "Padrão", "high" to "Alto").forEach { (id, lbl) ->
                     FilterChip(selected = appState.bufferMode == id, onClick = { onBufferMode(id) }, label = { Text(lbl) })
                 }
             }
@@ -1013,20 +1327,20 @@ private fun SettingsScreen(
                 val kp = kidsProfiles.first()
                 Text("Allowlist Infantil (${kp.name} — ${kp.kidsAllowlist.size} franquias)", color = LumaColors.Gold, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                    OutlinedTextField(value = newTerm, onValueChange = { newTerm = it }, label = { Text("Adicionar título à allowlist") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = newTerm, onValueChange = { newTerm = it }, label = { Text("Liberar novo título") }, singleLine = true, modifier = Modifier.weight(1f))
                     Button(onClick = {
                         val t = newTerm.trim().lowercase()
                         if (t.isNotBlank() && t !in kp.kidsAllowlist) {
                             onUpdateKidsList(kp.id, listOf(t) + kp.kidsAllowlist)
                             newTerm = ""
                         }
-                    }) { Text("+ Liberar") }
+                    }) { Text("+") }
                 }
             }
         }
         item {
-            Text("Conta Conectada: ${account.server} (${account.username})", color = LumaColors.Muted, fontSize = 14.sp)
-            Spacer(Modifier.height(8.dp))
+            Text("Servidor: ${account.server}\nUsuário: ${account.username}", color = LumaColors.Muted, fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp))
             OutlinedButton(onClick = onLogoutAccount) { Text("Trocar Conta Xtream Codes", color = LumaColors.Danger) }
         }
     }
