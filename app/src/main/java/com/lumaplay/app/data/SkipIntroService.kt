@@ -108,19 +108,20 @@ object SkipIntroService {
     ): List<SkipSegment> = withContext(Dispatchers.IO) {
         val ids = resolveExternalIds(seriesName, existingImdb)
 
-        // 1. IntroDB (TV shows + many animes)
-        if (!ids.imdbId.isNullOrBlank()) {
-            val introSegs = fetchIntroDb(ids.imdbId, season, episodeNum)
-            if (introSegs.isNotEmpty()) return@withContext introSegs
-        }
-
-        // 2. AniSkip (Animes using absolute episode number first)
+        // 1. For animes (malId present), prioritize AniSkip using absolute episode number (immune to IPTV season splits)
         if (ids.malId != null) {
             val aniSegs = fetchAniSkip(ids.malId, if (absNum > 0) absNum else episodeNum)
             if (aniSegs.isNotEmpty()) return@withContext aniSegs
             if (absNum > 0 && absNum != episodeNum) {
-                return@withContext fetchAniSkip(ids.malId, episodeNum)
+                val fallbackAni = fetchAniSkip(ids.malId, episodeNum)
+                if (fallbackAni.isNotEmpty()) return@withContext fallbackAni
             }
+        }
+
+        // 2. IntroDB (primary for Western TV shows, fallback for animes)
+        if (!ids.imdbId.isNullOrBlank()) {
+            val introSegs = fetchIntroDb(ids.imdbId, season, episodeNum)
+            if (introSegs.isNotEmpty()) return@withContext introSegs
         }
         emptyList()
     }
