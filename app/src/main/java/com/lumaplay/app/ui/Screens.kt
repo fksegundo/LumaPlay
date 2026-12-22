@@ -8,6 +8,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -724,6 +727,11 @@ private fun OnDemandScreen(
 ) {
     var vods by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var series by remember { mutableStateOf<List<SeriesItem>>(emptyList()) }
+    var vodCats by remember { mutableStateOf<List<XtreamCategory>>(emptyList()) }
+    var serCats by remember { mutableStateOf<List<XtreamCategory>>(emptyList()) }
+    var selectedVodCat by remember { mutableStateOf("ALL") }
+    var selectedSerCat by remember { mutableStateOf("ALL") }
+    var sortMode by remember { mutableStateOf("default") } // default | recent | rating | az
     var loading by remember { mutableStateOf(true) }
     var removeTarget by remember { mutableStateOf<ContinueEntry?>(null) }
 
@@ -731,8 +739,19 @@ private fun OnDemandScreen(
         loading = true
         val rawV = runCatching { client.getVodStreams() }.getOrDefault(emptyList())
         val rawS = runCatching { client.getSeriesList() }.getOrDefault(emptyList())
+        val rawVC = runCatching { client.getVodCategories() }.getOrDefault(emptyList())
+        val rawSC = runCatching { client.getSeriesCategories() }.getOrDefault(emptyList())
         vods = rawV.filter { KidsFilter.isAllowedTitle(it.name, profile) }
         series = rawS.filter { KidsFilter.isAllowedTitle(it.name, profile) }
+        if (profile.isKids) {
+            val vIds = vods.map { it.categoryId }.toSet()
+            val sIds = series.map { it.categoryId }.toSet()
+            vodCats = rawVC.filter { it.categoryId in vIds }
+            serCats = rawSC.filter { it.categoryId in sIds }
+        } else {
+            vodCats = rawVC
+            serCats = rawSC
+        }
         loading = false
     }
 
@@ -755,10 +774,121 @@ private fun OnDemandScreen(
         return
     }
 
-    val showVod = subTab == "all" || subTab == "vod"
-    val showSer = subTab == "all" || subTab == "series"
-    val cont = profData.continueWatching.filter { (showVod && it.type == "vod") || (showSer && it.type == "series") }
     val hPad = if (isCompact) 16.dp else 28.dp
+
+    // Dedicated Category Browser + Sortable Grid when user selects "Filmes" or "Séries"
+    if (subTab == "vod" || subTab == "series") {
+        val isVod = subTab == "vod"
+        val cats = if (isVod) vodCats else serCats
+        val curCat = if (isVod) selectedVodCat else selectedSerCat
+
+        Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
+            // Top sub-tabs: Tudo / Filmes / Séries
+            Row(modifier = Modifier.padding(horizontal = hPad), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("all" to "Tudo", "vod" to "Filmes", "series" to "Séries").forEach { (id, lbl) ->
+                    val selected = subTab == id
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) Color.White else Color(0x18FFFFFF))
+                            .tvFocusRing(999.dp)
+                            .clickable { onSubTab(id) }
+                            .padding(horizontal = 18.dp, vertical = 8.dp)
+                    ) {
+                        Text(lbl, color = if (selected) Color(0xFF070A10) else Color(0xFFCBD5E1), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Horizontal Category Filter Bar
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = hPad),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = curCat == "ALL",
+                        onClick = { if (isVod) selectedVodCat = "ALL" else selectedSerCat = "ALL" },
+                        label = { Text("Todas (${if (isVod) vods.size else series.size})") }
+                    )
+                }
+                items(cats) { c ->
+                    FilterChip(
+                        selected = curCat == c.categoryId,
+                        onClick = { if (isVod) selectedVodCat = c.categoryId else selectedSerCat = c.categoryId },
+                        label = { Text(c.categoryName) }
+                    )
+                }
+            }
+
+            // Sort chips
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = hPad, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(listOf("default" to "Padrão", "recent" to "Recentes", "rating" to "Melhor Nota", "az" to "A–Z")) { (sid, slbl) ->
+                    FilterChip(
+                        selected = sortMode == sid,
+                        onClick = { sortMode = sid },
+                        label = { Text(slbl, fontSize = 12.sp) }
+                    )
+                }
+            }
+
+            // Responsive Poster Grid
+            val cols = if (isCompact) 3 else 5
+            if (isVod) {
+                val filteredVods = remember(vods, selectedVodCat, sortMode) {
+                    val base = if (selectedVodCat == "ALL") vods else vods.filter { it.categoryId == selectedVodCat }
+                    when (sortMode) {
+                        "recent" -> base.sortedByDescending { it.added.toLongOrNull() ?: 0L }
+                        "rating" -> base.sortedByDescending { it.rating.toFloatOrNull() ?: 0f }
+                        "az" -> base.sortedBy { it.name.lowercase() }
+                        else -> base
+                    }
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(cols),
+                    contentPadding = PaddingValues(horizontal = hPad, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    gridItems(filteredVods.take(180)) { v ->
+                        CinematicPosterCard(v.name, v.streamIcon, v.rating, isCompact) { onOpenVod(v) }
+                    }
+                }
+            } else {
+                val filteredSer = remember(series, selectedSerCat, sortMode) {
+                    val base = if (selectedSerCat == "ALL") series else series.filter { it.categoryId == selectedSerCat }
+                    when (sortMode) {
+                        "recent" -> base.sortedByDescending { it.lastModified.toLongOrNull() ?: 0L }
+                        "rating" -> base.sortedByDescending { it.rating.toFloatOrNull() ?: 0f }
+                        "az" -> base.sortedBy { it.name.lowercase() }
+                        else -> base
+                    }
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(cols),
+                    contentPadding = PaddingValues(horizontal = hPad, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    gridItems(filteredSer.take(180)) { s ->
+                        CinematicPosterCard(s.name, s.cover, s.rating, isCompact) { onOpenSeries(s) }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val showVod = true
+    val showSer = true
+    val cont = profData.continueWatching
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -987,13 +1117,22 @@ private fun LiveTvScreen(
     onPlayChannel: (LiveChannel) -> Unit
 ) {
     var channels by remember { mutableStateOf<List<LiveChannel>>(emptyList()) }
-    var filterFav by remember { mutableStateOf(profData.favChannels.isNotEmpty()) }
+    var categories by remember { mutableStateOf<List<XtreamCategory>>(emptyList()) }
+    var selectedCat by remember { mutableStateOf(if (profData.favChannels.isNotEmpty()) "FAV" else "ALL") }
+    var filterQuery by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
 
     LaunchedEffect(profile.id) {
         loading = true
-        channels = runCatching { client.getLiveStreams() }.getOrDefault(emptyList())
-            .filter { KidsFilter.isAllowedChannel(it.name, profile) }
+        val rawCh = runCatching { client.getLiveStreams() }.getOrDefault(emptyList())
+        val rawCats = runCatching { client.getLiveCategories() }.getOrDefault(emptyList())
+        channels = rawCh.filter { KidsFilter.isAllowedChannel(it.name, profile) }
+        categories = if (profile.isKids) {
+            val usedIds = channels.map { it.categoryId }.toSet()
+            rawCats.filter { it.categoryId in usedIds }
+        } else {
+            rawCats
+        }
         loading = false
     }
 
@@ -1002,15 +1141,61 @@ private fun LiveTvScreen(
         return
     }
 
-    val shown = if (filterFav) profData.favChannels.filter { KidsFilter.isAllowedChannel(it.name, profile) } else channels
+    val favsAllowed = profData.favChannels.filter { KidsFilter.isAllowedChannel(it.name, profile) }
+    val baseList = when (selectedCat) {
+        "FAV" -> favsAllowed
+        "ALL" -> channels
+        else -> channels.filter { it.categoryId == selectedCat }
+    }
+    val q = filterQuery.trim().lowercase()
+    val shown = if (q.isBlank()) baseList else baseList.filter { it.name.lowercase().contains(q) }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-            FilterChip(selected = filterFav, onClick = { filterFav = true }, label = { Text("★ Favoritos (${profData.favChannels.size})") })
-            FilterChip(selected = !filterFav, onClick = { filterFav = false }, label = { Text("Todos (${channels.size})") })
+    Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
+        // Horizontal Live TV Categories bar
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item {
+                FilterChip(
+                    selected = selectedCat == "FAV",
+                    onClick = { selectedCat = "FAV" },
+                    label = { Text("★ Favoritos (${favsAllowed.size})") }
+                )
+            }
+            item {
+                FilterChip(
+                    selected = selectedCat == "ALL",
+                    onClick = { selectedCat = "ALL" },
+                    label = { Text("Todos (${channels.size})") }
+                )
+            }
+            items(categories) { c ->
+                FilterChip(
+                    selected = selectedCat == c.categoryId,
+                    onClick = { selectedCat = c.categoryId },
+                    label = { Text(c.categoryName) }
+                )
+            }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(shown.take(200)) { ch ->
+
+        // Inline channel search filter
+        OutlinedTextField(
+            value = filterQuery,
+            onValueChange = { filterQuery = it },
+            placeholder = { Text("Filtrar canal nesta categoria...") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
+            items(shown.take(250)) { ch ->
                 val isFav = profData.favChannels.any { it.streamId == ch.streamId }
                 Row(
                     modifier = Modifier
