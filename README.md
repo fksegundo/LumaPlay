@@ -17,6 +17,7 @@ Versão nativa Android em **Kotlin + Jetpack Compose + Media3 (ExoPlayer)** do *
   - Suporte a `.m3u8`, `.mp4`, `.mkv`, 4K HDR (badge 4K CinemaScope), faixas de **Áudio** e **Legendas**, **Proporção de Tela**, **Controle de Buffer** (`DefaultLoadControl`) e **Pular Abertura** (AniSkip + IntroDB).
   - **Transmitir / Espelhar para TV:** Descoberta automática de TVs **DLNA/UPnP** na Wi-Fi com controles remotos (Play/Pause/Stop) + atalho direto para **Smart View / Cast** do Android.
   - **Picture-in-Picture (PiP):** Janelinha flutuante automática ao trocar de app (ou pelo botão `⧉ PiP`), com controles remotos de Play/Pause e ±10s.
+  - **Downloads Offline & Modo Offline Automático:** Baixe filmes e episódios em segundo plano pelo `DownloadManager` nativo; ao abrir o app sem internet, entra automaticamente na tela de **Downloads** para assistir tudo offline.
 
 ## Estrutura do Projeto
 - `app/src/main/java/com/lumaplay/app/data/` — Cliente Xtream com cache em disco, armazenamento de perfis, filtro Kids e serviço Skip Intro.
