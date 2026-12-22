@@ -1,13 +1,25 @@
 package com.lumaplay.app.player
 
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.annotation.OptIn
+import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,8 +60,35 @@ class PlayerActivity : ComponentActivity() {
 
     private var exoPlayer: ExoPlayer? = null
     private lateinit var store: ProfileStore
+    private val inPipModeState = mutableStateOf(false)
+    private var videoAspectRatio = Rational(16, 9)
+    private var isLiveContent = false
+
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val player = exoPlayer ?: return
+            when (intent?.action) {
+                ACTION_PIP_PLAY_PAUSE -> {
+                    if (player.isPlaying) player.pause() else player.play()
+                    updatePipParams()
+                }
+                ACTION_PIP_REWIND -> {
+                    player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                }
+                ACTION_PIP_FORWARD -> {
+                    val dur = player.duration.coerceAtLeast(0L)
+                    val target = player.currentPosition + 10_000L
+                    player.seekTo(if (dur > 0) target.coerceAtMost(dur) else target)
+                }
+            }
+        }
+    }
 
     companion object {
+        private const val ACTION_PIP_PLAY_PAUSE = "com.lumaplay.app.PIP_PLAY_PAUSE"
+        private const val ACTION_PIP_REWIND = "com.lumaplay.app.PIP_REWIND"
+        private const val ACTION_PIP_FORWARD = "com.lumaplay.app.PIP_FORWARD"
+
         const val EXTRA_TYPE = "type" // live | vod | series | twitch
         const val EXTRA_URL = "url"
         const val EXTRA_TITLE = "title"
@@ -109,6 +148,7 @@ class PlayerActivity : ComponentActivity() {
 
         store = ProfileStore(this)
         val type = intent.getStringExtra(EXTRA_TYPE) ?: "vod"
+        isLiveContent = (type == "live" || type == "twitch")
         val url = intent.getStringExtra(EXTRA_URL) ?: ""
         val title = intent.getStringExtra(EXTRA_TITLE) ?: ""
         val subtitle = intent.getStringExtra(EXTRA_SUBTITLE) ?: ""
@@ -139,7 +179,23 @@ class PlayerActivity : ComponentActivity() {
         }
         player.playWhenReady = true
 
+        ContextCompat.registerReceiver(
+            this,
+            pipReceiver,
+            IntentFilter().apply {
+                addAction(ACTION_PIP_PLAY_PAUSE)
+                addAction(ACTION_PIP_REWIND)
+                addAction(ACTION_PIP_FORWARD)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        updatePipParams()
+
+        val pipSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
         setContent {
+            val isInPip by inPipModeState
             var resBadge by remember { mutableStateOf("") }
             var aspectMode by remember { mutableStateOf(store.state.aspectMode) }
             var showOptions by remember { mutableStateOf(false) }
@@ -167,6 +223,19 @@ class PlayerActivity : ComponentActivity() {
                             h > 0 -> "${h}p"
                             else -> ""
                         }
+                        if (w > 0 && h > 0) {
+                            val ratio = w.toFloat() / h.toFloat()
+                            videoAspectRatio = when {
+                                ratio < 0.45f -> Rational(9, 20)
+                                ratio > 2.35f -> Rational(235, 100)
+                                else -> Rational(w, h)
+                            }
+                            updatePipParams()
+                        }
+                    }
+
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        updatePipParams()
                     }
 
                     override fun onTracksChanged(tracks: Tracks) {
@@ -214,6 +283,8 @@ class PlayerActivity : ComponentActivity() {
                         }
                     },
                     update = { view ->
+                        view.useController = !isInPip
+                        if (isInPip) view.hideController()
                         view.resizeMode = when (aspectMode) {
                             "zoom" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                             "fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
@@ -223,8 +294,8 @@ class PlayerActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Top-left Title + Resolution badge + Top-right Options button
-                Row(
+                // Top-left Title + Resolution badge + Top-right Controls (hidden in PiP)
+                if (!isInPip) Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
@@ -265,6 +336,14 @@ class PlayerActivity : ComponentActivity() {
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (pipSupported) {
+                            Button(
+                                onClick = { enterPipModeIfSupported() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xCC1E293B))
+                            ) {
+                                Text("⧉ PiP", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         Button(
                             onClick = {
                                 showCastDialog = true
@@ -290,8 +369,8 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                // Skip Intro / Recap / Outro button (Netflix style)
-                activeSkip?.let { seg ->
+                // Skip Intro / Recap / Outro button (Netflix style, hidden in PiP)
+                if (!isInPip) activeSkip?.let { seg ->
                     Button(
                         onClick = {
                             player.seekTo(seg.endMs)
@@ -309,7 +388,7 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 // Cast / Screen Mirroring Dialog (DLNA TVs + Android Smart View / Cast)
-                if (showCastDialog) {
+                if (!isInPip && showCastDialog) {
                     AlertDialog(
                         onDismissRequest = { showCastDialog = false },
                         containerColor = Color(0xFF121722),
@@ -393,7 +472,7 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 // Consolidated Player Options Drawer (Audio / Subtitles / Aspect Ratio)
-                if (showOptions) {
+                if (!isInPip && showOptions) {
                     PlayerOptionsOverlay(
                         tracks = tracksSnapshot,
                         aspectMode = aspectMode,
@@ -479,7 +558,114 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        recreate()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
+            if (exoPlayer?.isPlaying == true) {
+                enterPipModeIfSupported()
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipModeState.value = isInPictureInPictureMode
+        if (!isInPictureInPictureMode) {
+            hideSystemBars()
+        }
+    }
+
+    private fun enterPipModeIfSupported() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            runCatching {
+                enterPictureInPictureMode(buildPipParams())
+            }
+        }
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            runCatching {
+                setPictureInPictureParams(buildPipParams())
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(): PictureInPictureParams {
+        val isPlaying = exoPlayer?.isPlaying == true
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+        val actions = mutableListOf<RemoteAction>()
+        if (!isLiveContent) {
+            val rewIntent = PendingIntent.getBroadcast(
+                this, 101, Intent(ACTION_PIP_REWIND).setPackage(packageName), flags
+            )
+            actions.add(
+                RemoteAction(
+                    Icon.createWithResource(this, android.R.drawable.ic_media_rew),
+                    "Voltar 10s",
+                    "Voltar 10 segundos",
+                    rewIntent
+                )
+            )
+        }
+
+        val toggleIntent = PendingIntent.getBroadcast(
+            this, 102, Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName), flags
+        )
+        actions.add(
+            RemoteAction(
+                Icon.createWithResource(
+                    this,
+                    if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+                ),
+                if (isPlaying) "Pausar" else "Reproduzir",
+                if (isPlaying) "Pausar vídeo" else "Reproduzir vídeo",
+                toggleIntent
+            )
+        )
+
+        if (!isLiveContent) {
+            val ffIntent = PendingIntent.getBroadcast(
+                this, 103, Intent(ACTION_PIP_FORWARD).setPackage(packageName), flags
+            )
+            actions.add(
+                RemoteAction(
+                    Icon.createWithResource(this, android.R.drawable.ic_media_ff),
+                    "Avançar 10s",
+                    "Avançar 10 segundos",
+                    ffIntent
+                )
+            )
+        }
+
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(videoAspectRatio)
+            .setActions(actions)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(isPlaying)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
     override fun onDestroy() {
+        runCatching { unregisterReceiver(pipReceiver) }
         exoPlayer?.release()
         exoPlayer = null
         super.onDestroy()

@@ -1,10 +1,15 @@
 package com.lumaplay.app.player
 
 import android.annotation.SuppressLint
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Rational
 import android.view.WindowManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -28,6 +33,8 @@ import kotlinx.coroutines.delay
 
 class KickEmbedActivity : ComponentActivity() {
 
+    private val inPipModeState = mutableStateOf(false)
+
     companion object {
         fun createIntent(context: Context, channel: String): Intent =
             Intent(context, KickEmbedActivity::class.java).putExtra("channel", channel)
@@ -45,8 +52,23 @@ class KickEmbedActivity : ComponentActivity() {
 
         val channel = intent.getStringExtra("channel") ?: ""
         val url = "https://player.kick.com/$channel?autoplay=true"
+        val pipSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && pipSupported) {
+            runCatching {
+                setPictureInPictureParams(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .setAutoEnterEnabled(true)
+                        .setSeamlessResizeEnabled(true)
+                        .build()
+                )
+            }
+        }
 
         setContent {
+            val isInPip by inPipModeState
             var showBar by remember { mutableStateOf(true) }
             LaunchedEffect(Unit) {
                 delay(2500)
@@ -67,7 +89,7 @@ class KickEmbedActivity : ComponentActivity() {
                     },
                     modifier = Modifier.fillMaxSize()
                 )
-                if (showBar) {
+                if (showBar && !isInPip) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -79,6 +101,9 @@ class KickEmbedActivity : ComponentActivity() {
                     ) {
                         Text("KICK • @$channel", color = Color(0xFF53FC18))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (pipSupported) {
+                                Button(onClick = { enterKickPip() }) { Text("⧉ PiP") }
+                            }
                             Button(onClick = {
                                 try {
                                     startActivity(Intent(Settings.ACTION_CAST_SETTINGS))
@@ -90,6 +115,35 @@ class KickEmbedActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
+            enterKickPip()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipModeState.value = isInPictureInPictureMode
+    }
+
+    private fun enterKickPip() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            runCatching {
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .build()
+                )
             }
         }
     }
