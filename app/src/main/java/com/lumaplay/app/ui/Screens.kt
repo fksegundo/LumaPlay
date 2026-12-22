@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -300,65 +301,85 @@ private fun TopNavBar(
     onTab: (String) -> Unit,
     onSwitchProfile: () -> Unit
 ) {
-    Row(
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xD9121926))
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Brush.linearGradient(listOf(LumaColors.Indigo, LumaColors.Accent))),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("LP", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Brush.linearGradient(listOf(LumaColors.Indigo, LumaColors.Accent))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("LP", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                }
+                Text("LumaPlay", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                if (!isCompact) {
+                    Spacer(Modifier.width(8.dp))
+                    NavTabButton("On Demand", activeTab == "ondemand") { onTab("ondemand") }
+                    NavTabButton("TV ao Vivo", activeTab == "live") { onTab("live") }
+                    if (!profile.isKids) {
+                        NavTabButton("Live Streaming", activeTab == "streaming") { onTab("streaming") }
+                    }
+                }
             }
-            Text("LumaPlay", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-            Spacer(Modifier.width(6.dp))
 
-            NavTabButton("On Demand", activeTab == "ondemand") { onTab("ondemand") }
-            NavTabButton("TV ao Vivo", activeTab == "live") { onTab("live") }
-            if (!profile.isKids) {
-                NavTabButton("Live Streaming", activeTab == "streaming") { onTab("streaming") }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                NavTabButton("🔍", activeTab == "search") { onTab("search") }
+                if (!profile.isKids) {
+                    NavTabButton("⚙", activeTab == "settings") { onTab("settings") }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x18FFFFFF))
+                        .tvFocusRing(999.dp)
+                        .clickable { onSwitchProfile() }
+                        .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.size(26.dp).clip(CircleShape).background(parseHexColor(profile.colorHex)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(profile.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    Text(
+                        text = if (profile.isKids) "${profile.name} ★" else profile.name,
+                        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1
+                    )
+                }
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            NavTabButton("🔍", activeTab == "search") { onTab("search") }
-            if (!profile.isKids) {
-                NavTabButton("⚙", activeTab == "settings") { onTab("settings") }
-            }
+        if (isCompact) {
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0x18FFFFFF))
-                    .tvFocusRing(999.dp)
-                    .clickable { onSwitchProfile() }
-                    .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    modifier = Modifier.size(26.dp).clip(CircleShape).background(parseHexColor(profile.colorHex)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(profile.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                NavTabButton("On Demand", activeTab == "ondemand") { onTab("ondemand") }
+                NavTabButton("TV ao Vivo", activeTab == "live") { onTab("live") }
+                if (!profile.isKids) {
+                    NavTabButton("Live Streaming", activeTab == "streaming") { onTab("streaming") }
                 }
-                Text(
-                    text = if (profile.isKids) "${profile.name} ★" else profile.name,
-                    color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1
-                )
             }
         }
     }
