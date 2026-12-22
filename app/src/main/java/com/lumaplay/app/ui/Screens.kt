@@ -50,15 +50,18 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val isCompact = LocalConfiguration.current.screenWidthDp < 600
+    val downloadManager = remember { OfflineDownloadManager(ctx) }
 
     var account by remember { mutableStateOf(store.account) }
     var appState by remember { mutableStateOf(store.state) }
     var activeProfile by remember { mutableStateOf<UserProfile?>(null) }
-    var activeTab by remember { mutableStateOf("ondemand") } // ondemand | live | streaming | search | settings
+    var activeTab by remember { mutableStateOf("ondemand") } // ondemand | live | streaming | downloads | search | settings
     var onDemandSub by remember { mutableStateOf("all") }    // all | vod | series
     var selectedSeries by remember { mutableStateOf<SeriesItem?>(null) }
     var selectedVod by remember { mutableStateOf<VodItem?>(null) }
     var snackMsg by remember { mutableStateOf<String?>(null) }
+    var isOnline by remember { mutableStateOf(OfflineDownloadManager.isOnline(ctx)) }
+    var downloadVersion by remember { mutableIntStateOf(0) }
 
     fun refreshState() {
         appState = store.state
@@ -85,14 +88,16 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
         ProfileSelectorScreen(
             profiles = appState.profiles,
             onSelect = { prof ->
+                isOnline = OfflineDownloadManager.isOnline(ctx)
                 activeProfile = prof
-                activeTab = "ondemand"
+                activeTab = if (!isOnline) "downloads" else "ondemand"
             },
             onCreate = { name, color, isKids ->
+                isOnline = OfflineDownloadManager.isOnline(ctx)
                 val created = store.createProfile(name, color, isKids)
                 refreshState()
                 activeProfile = created
-                activeTab = "ondemand"
+                activeTab = if (!isOnline) "downloads" else "ondemand"
             },
             onDelete = { pid ->
                 store.deleteProfile(pid)
@@ -160,6 +165,10 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     profData = profData,
                     isCompact = isCompact,
                     client = client,
+                    downloadManager = downloadManager,
+                    downloadVersion = downloadVersion,
+                    onDownloadChanged = { downloadVersion++ },
+                    onSnack = { snackMsg = it },
                     onBack = { selectedSeries = null },
                     onToggleFav = {
                         store.toggleFavSeries(prof.id, selectedSeries!!)
@@ -167,13 +176,14 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     },
                     onPlayEpisode = { detail, ep, resumeSec ->
                         val absTxt = if (ep.absNum > 0) " (Ep. #${ep.absNum})" else ""
+                        val localUri = downloadManager.getLocalFileUriIfReady("ep_${ep.id}")
                         ctx.startActivity(
                             PlayerActivity.createIntent(
                                 context = ctx,
                                 type = "series",
-                                url = client.episodeUrl(ep.id, ep.ext),
+                                url = localUri ?: client.episodeUrl(ep.id, ep.ext),
                                 title = detail.series.name,
-                                subtitle = "T${ep.season}E${ep.episodeNum}$absTxt — ${ep.title}",
+                                subtitle = "T${ep.season}E${ep.episodeNum}$absTxt — ${ep.title}" + (if (localUri != null) " • Offline" else ""),
                                 resumeSec = resumeSec,
                                 profileId = prof.id,
                                 itemId = detail.series.seriesId.toString(),
@@ -193,6 +203,11 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     vod = selectedVod!!,
                     profData = profData,
                     isCompact = isCompact,
+                    vodUrl = client.vodUrl(selectedVod!!.streamId, selectedVod!!.containerExtension),
+                    downloadManager = downloadManager,
+                    downloadVersion = downloadVersion,
+                    onDownloadChanged = { downloadVersion++ },
+                    onSnack = { snackMsg = it },
                     onBack = { selectedVod = null },
                     onToggleFav = {
                         store.toggleFavVod(prof.id, selectedVod!!)
@@ -200,13 +215,14 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     },
                     onPlay = { resumeSec ->
                         val v = selectedVod!!
+                        val localUri = downloadManager.getLocalFileUriIfReady("vod_${v.streamId}")
                         ctx.startActivity(
                             PlayerActivity.createIntent(
                                 context = ctx,
                                 type = "vod",
-                                url = client.vodUrl(v.streamId, v.containerExtension),
+                                url = localUri ?: client.vodUrl(v.streamId, v.containerExtension),
                                 title = v.name,
-                                subtitle = "Filme VOD",
+                                subtitle = if (localUri != null) "Filme • Offline" else "Filme VOD",
                                 resumeSec = resumeSec,
                                 profileId = prof.id,
                                 itemId = v.streamId.toString(),
@@ -293,6 +309,46 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                         }
                     }
                 )
+                activeTab == "downloads" -> DownloadsScreen(
+                    downloadManager = downloadManager,
+                    downloadVersion = downloadVersion,
+                    isOnline = isOnline,
+                    onRetryOnline = {
+                        val nowOnline = OfflineDownloadManager.isOnline(ctx)
+                        isOnline = nowOnline
+                        if (nowOnline) {
+                            activeTab = "ondemand"
+                            snackMsg = "Conexão restabelecida!"
+                        } else {
+                            snackMsg = "Ainda sem conexão com a internet"
+                        }
+                    },
+                    onPlayOffline = { item, localUri ->
+                        ctx.startActivity(
+                            PlayerActivity.createIntent(
+                                context = ctx,
+                                type = item.type,
+                                url = localUri,
+                                title = item.title,
+                                subtitle = if (item.subtitle.isNotBlank()) "${item.subtitle} • Offline" else "Reprodução Offline",
+                                profileId = prof.id,
+                                itemId = item.itemId,
+                                poster = item.poster,
+                                ext = item.ext,
+                                season = item.season,
+                                epNum = item.epNum,
+                                absNum = item.absNum,
+                                epId = item.epId,
+                                epTitle = item.epTitle
+                            )
+                        )
+                    },
+                    onDelete = { key ->
+                        downloadManager.removeDownload(key)
+                        downloadVersion++
+                        snackMsg = "Download removido"
+                    }
+                )
                 activeTab == "search" -> SearchScreen(
                     profile = prof,
                     isCompact = isCompact,
@@ -375,6 +431,7 @@ private fun AdaptiveTopBar(
                 Spacer(Modifier.width(12.dp))
                 TopTabChip("On Demand", activeTab == "ondemand") { onTab("ondemand") }
                 TopTabChip("TV ao Vivo", activeTab == "live") { onTab("live") }
+                TopTabChip("Downloads", activeTab == "downloads") { onTab("downloads") }
                 if (showStreaming) {
                     TopTabChip("Live Streaming", activeTab == "streaming") { onTab("streaming") }
                 }
@@ -382,6 +439,9 @@ private fun AdaptiveTopBar(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (isCompact) {
+                TopIconButton(Icons.Rounded.DownloadForOffline, "Downloads", activeTab == "downloads") { onTab("downloads") }
+            }
             TopIconButton(Icons.Rounded.Search, "Buscar", activeTab == "search") { onTab("search") }
             if (!isCompact && !profile.isKids) {
                 TopIconButton(Icons.Rounded.Settings, "Configurações", activeTab == "settings") { onTab("settings") }
@@ -1273,12 +1333,56 @@ private fun VodDetailScreen(
     vod: VodItem,
     profData: ProfileData,
     isCompact: Boolean,
+    vodUrl: String,
+    downloadManager: OfflineDownloadManager,
+    downloadVersion: Int,
+    onDownloadChanged: () -> Unit,
+    onSnack: (String) -> Unit,
     onBack: () -> Unit,
     onToggleFav: () -> Unit,
     onPlay: (Long) -> Unit
 ) {
     val prog = profData.continueWatching.find { it.entryId == "vod:${vod.streamId}" }
     val isFav = profData.favVods.any { it.streamId == vod.streamId }
+    val dlKey = "vod_${vod.streamId}"
+    var dlItem by remember(dlKey, downloadVersion) { mutableStateOf(downloadManager.findByKey(dlKey)) }
+    var dlProgress by remember(dlKey, downloadVersion) { mutableStateOf(dlItem?.let { downloadManager.getProgress(it) }) }
+
+    LaunchedEffect(dlItem?.downloadId, dlProgress?.state) {
+        while (dlItem != null && (dlProgress?.state == "running" || dlProgress?.state == "pending")) {
+            kotlinx.coroutines.delay(1500)
+            dlProgress = dlItem?.let { downloadManager.getProgress(it) }
+        }
+    }
+
+    fun triggerVodDownload() {
+        val created = downloadManager.startDownload(
+            key = dlKey,
+            type = "vod",
+            url = vodUrl,
+            itemId = vod.streamId.toString(),
+            title = vod.name,
+            subtitle = "Filme",
+            poster = vod.streamIcon,
+            ext = vod.containerExtension
+        )
+        if (created != null) {
+            dlItem = created
+            dlProgress = downloadManager.getProgress(created)
+            onDownloadChanged()
+            onSnack("Baixando ${vod.name} em segundo plano...")
+        } else {
+            onSnack("Não foi possível iniciar o download")
+        }
+    }
+
+    fun removeVodDownload() {
+        downloadManager.removeDownload(dlKey)
+        dlItem = null
+        dlProgress = null
+        onDownloadChanged()
+        onSnack("Download removido")
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp),
@@ -1311,6 +1415,29 @@ private fun VodDetailScreen(
                     OutlinedButton(onClick = onToggleFav, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(46.dp)) {
                         Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista")
                     }
+                    when (dlProgress?.state) {
+                        "completed" -> OutlinedButton(
+                            onClick = { removeVodDownload() },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                        ) {
+                            Text("✓ Baixado (${OfflineDownloadManager.formatBytes(dlProgress?.totalBytes ?: 0L)}) • Apagar", color = Color(0xFF86EFAC))
+                        }
+                        "running", "pending" -> OutlinedButton(
+                            onClick = { removeVodDownload() },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                        ) {
+                            Text("⬇ Baixando ${dlProgress?.progressPct ?: 0}% • Cancelar", color = LumaColors.Accent)
+                        }
+                        else -> OutlinedButton(
+                            onClick = { triggerVodDownload() },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                        ) {
+                            Text("⬇ Baixar para Offline", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -1322,6 +1449,11 @@ private fun VodDetailScreen(
                             if (prog != null) Button(onClick = { onPlay(prog.positionSec) }) { Text("▶ Continuar") }
                             Button(onClick = { onPlay(0L) }) { Text(if (prog != null) "Do Início" else "▶ Assistir") }
                             OutlinedButton(onClick = onToggleFav) { Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista") }
+                            when (dlProgress?.state) {
+                                "completed" -> OutlinedButton(onClick = { removeVodDownload() }) { Text("✓ Baixado", color = Color(0xFF86EFAC)) }
+                                "running", "pending" -> OutlinedButton(onClick = { removeVodDownload() }) { Text("⬇ ${dlProgress?.progressPct ?: 0}%", color = LumaColors.Accent) }
+                                else -> OutlinedButton(onClick = { triggerVodDownload() }) { Text("⬇ Baixar") }
+                            }
                         }
                     }
                 }
@@ -1336,6 +1468,10 @@ private fun SeriesDetailScreen(
     profData: ProfileData,
     isCompact: Boolean,
     client: XtreamClient,
+    downloadManager: OfflineDownloadManager,
+    downloadVersion: Int,
+    onDownloadChanged: () -> Unit,
+    onSnack: (String) -> Unit,
     onBack: () -> Unit,
     onToggleFav: () -> Unit,
     onPlayEpisode: (SeriesDetail, EpisodeItem, Long) -> Unit
@@ -1396,6 +1532,9 @@ private fun SeriesDetailScreen(
         }
         items(d.episodesBySeason[activeSeason].orEmpty()) { ep ->
             val prog = profData.episodeProgress[ep.id]
+            val epKey = "ep_${ep.id}"
+            val epDl = remember(epKey, downloadVersion) { downloadManager.findByKey(epKey) }
+            val epDlState = remember(epKey, downloadVersion, epDl) { epDl?.let { downloadManager.getProgress(it).state } }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1414,8 +1553,49 @@ private fun SeriesDetailScreen(
                 Column(Modifier.weight(1f)) {
                     Text(ep.title, color = Color.White, fontWeight = FontWeight.Bold)
                     if (ep.plot.isNotBlank()) Text(ep.plot, color = LumaColors.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (prog?.completed == true) Text("Assistido", color = Color(0xFF86EFAC), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
-                if (prog?.completed == true) Text("Assistido", color = Color(0xFF86EFAC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                IconButton(
+                    onClick = {
+                        when (epDlState) {
+                            "completed", "running", "pending" -> {
+                                downloadManager.removeDownload(epKey)
+                                onDownloadChanged()
+                                onSnack("Download de T${ep.season}E${ep.episodeNum} removido")
+                            }
+                            else -> {
+                                val absTxt = if (ep.absNum > 0) " • Ep. #${ep.absNum}" else ""
+                                val created = downloadManager.startDownload(
+                                    key = epKey,
+                                    type = "series",
+                                    url = client.episodeUrl(ep.id, ep.ext),
+                                    itemId = d.series.seriesId.toString(),
+                                    title = d.series.name,
+                                    subtitle = "T${ep.season}E${ep.episodeNum}$absTxt — ${ep.title}",
+                                    poster = d.series.cover,
+                                    ext = ep.ext,
+                                    season = ep.season,
+                                    epNum = ep.episodeNum,
+                                    absNum = ep.absNum,
+                                    epId = ep.id,
+                                    epTitle = ep.title
+                                )
+                                if (created != null) {
+                                    onDownloadChanged()
+                                    onSnack("Baixando T${ep.season}E${ep.episodeNum}...")
+                                } else {
+                                    onSnack("Falha ao iniciar download")
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    when (epDlState) {
+                        "completed" -> Icon(Icons.Rounded.DownloadDone, contentDescription = "Baixado", tint = Color(0xFF86EFAC))
+                        "running", "pending" -> CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = LumaColors.Accent)
+                        else -> Icon(Icons.Rounded.Download, contentDescription = "Baixar episódio", tint = LumaColors.Muted)
+                    }
+                }
             }
         }
     }
@@ -1596,6 +1776,155 @@ private fun SettingsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = onRefreshCatalog) { Text("Atualizar Catálogo") }
                 OutlinedButton(onClick = onLogoutAccount) { Text("Trocar Conta", color = LumaColors.Danger) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadsScreen(
+    downloadManager: OfflineDownloadManager,
+    downloadVersion: Int,
+    isOnline: Boolean,
+    onRetryOnline: () -> Unit,
+    onPlayOffline: (DownloadedMedia, String) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    var items by remember(downloadVersion) { mutableStateOf(downloadManager.getAll()) }
+    var tick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(items) {
+        while (items.any { val s = downloadManager.getProgress(it).state; s == "running" || s == "pending" }) {
+            kotlinx.coroutines.delay(1500)
+            tick++
+        }
+    }
+
+    val progressMap = remember(items, tick, downloadVersion) {
+        items.associate { it.key to downloadManager.getProgress(it) }
+    }
+    val totalBytes = progressMap.values.filter { it.state == "completed" }.sumOf { it.totalBytes }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 28.dp)
+    ) {
+        if (!isOnline) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0x33F59E0B))
+                        .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Modo Offline", color = Color(0xFFFDE68A), fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                        Text("Sem conexão com a internet. Exibindo suas mídias baixadas.", color = Color(0xFFFEF3C7), fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Button(onClick = onRetryOnline) { Text("Reconectar", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Downloads Offline", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                    val summary = if (items.isEmpty()) "Nenhum vídeo salvo no aparelho"
+                    else "${items.size} item(ns) • ${OfflineDownloadManager.formatBytes(totalBytes)} ocupados"
+                    Text(summary, color = LumaColors.Muted, fontSize = 13.sp)
+                }
+            }
+        }
+
+        if (items.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 40.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(LumaColors.Surface)
+                        .border(1.dp, LumaColors.Border, RoundedCornerShape(18.dp))
+                        .padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Rounded.DownloadForOffline, contentDescription = null, tint = LumaColors.Accent, modifier = Modifier.size(48.dp))
+                    Text("Nada baixado ainda", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(
+                        "Abra qualquer filme ou episódio de série e toque em Baixar para assistir mesmo sem internet.",
+                        color = LumaColors.Muted,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            items(items, key = { it.key }) { item ->
+                val p = progressMap[item.key] ?: DownloadProgress("pending", 0, 0L, 0L)
+                val readyUri = if (p.state == "completed") downloadManager.getLocalFileUriIfReady(item.key) else null
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(LumaColors.Card)
+                        .tvFocusRing(14.dp)
+                        .clickable(enabled = readyUri != null) { if (readyUri != null) onPlayOffline(item, readyUri) }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AsyncImage(
+                        model = item.poster,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(64.dp, 92.dp).clip(RoundedCornerShape(10.dp)).background(LumaColors.Surface)
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (item.subtitle.isNotBlank()) {
+                            Text(item.subtitle, color = LumaColors.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        when (p.state) {
+                            "completed" -> Text(
+                                "✓ Pronto offline • ${OfflineDownloadManager.formatBytes(p.totalBytes)}",
+                                color = Color(0xFF86EFAC),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            "running", "pending" -> {
+                                Text("Baixando ${p.progressPct}%...", color = LumaColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                LinearProgressIndicator(
+                                    progress = { (p.progressPct / 100f).coerceIn(0f, 1f) },
+                                    color = LumaColors.Accent,
+                                    trackColor = Color(0x33FFFFFF),
+                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                                )
+                            }
+                            else -> Text("Falha no download — toque na lixeira para remover", color = LumaColors.Danger, fontSize = 12.sp)
+                        }
+                    }
+                    if (readyUri != null) {
+                        IconButton(onClick = { onPlayOffline(item, readyUri) }) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Assistir offline", tint = LumaColors.Accent)
+                        }
+                    }
+                    IconButton(onClick = { onDelete(item.key) }) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remover download", tint = LumaColors.Danger)
+                    }
+                }
             }
         }
     }
