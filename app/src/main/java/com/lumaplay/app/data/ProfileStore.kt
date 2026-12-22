@@ -186,4 +186,8 @@ class ProfileStore(context: Context) {
     fun setEnableLiveStreaming(enabled: Boolean) {
         persist(state.copy(enableLiveStreaming = enabled))
     }
+
+    fun setMetadataKeys(tmdbKey: String, omdbKey: String) {
+        persist(state.copy(tmdbApiKey = tmdbKey.trim(), omdbApiKey = omdbKey.trim()))
+    }
 }

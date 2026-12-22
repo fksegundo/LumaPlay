@@ -165,6 +165,8 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     profData = profData,
                     isCompact = isCompact,
                     client = client,
+                    tmdbKey = appState.tmdbApiKey,
+                    omdbKey = appState.omdbApiKey,
                     downloadManager = downloadManager,
                     downloadVersion = downloadVersion,
                     onDownloadChanged = { downloadVersion++ },
@@ -368,6 +370,11 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                         store.setEnableLiveStreaming(enabled)
                         refreshState()
                         snackMsg = if (enabled) "Aba Live Streaming ativada" else "Aba Live Streaming ocultada"
+                    },
+                    onSaveMetadataKeys = { tmdb, omdb ->
+                        store.setMetadataKeys(tmdb, omdb)
+                        refreshState()
+                        snackMsg = "Chaves de metadados salvas!"
                     },
                     onUpdateKidsList = { pid, list -> store.updateKidsAllowlist(pid, list); refreshState(); snackMsg = "Allowlist atualizada" },
                     onRefreshCatalog = { client.clearCache(); snackMsg = "Cache limpo — catálogo será recarregado" },
@@ -1468,6 +1475,8 @@ private fun SeriesDetailScreen(
     profData: ProfileData,
     isCompact: Boolean,
     client: XtreamClient,
+    tmdbKey: String,
+    omdbKey: String,
     downloadManager: OfflineDownloadManager,
     downloadVersion: Int,
     onDownloadChanged: () -> Unit,
@@ -1478,12 +1487,24 @@ private fun SeriesDetailScreen(
 ) {
     var detail by remember { mutableStateOf<SeriesDetail?>(null) }
     var activeSeason by remember { mutableStateOf("1") }
+    var seasonMeta by remember { mutableStateOf<SeasonMetadata?>(null) }
     val isFav = profData.favSeries.any { it.seriesId == series.seriesId }
 
     LaunchedEffect(series.seriesId) {
         val d = runCatching { client.getSeriesDetail(series) }.getOrNull()
         detail = d
         if (d != null && d.seasons.isNotEmpty()) activeSeason = d.seasons.first()
+    }
+
+    LaunchedEffect(series.seriesId, activeSeason, detail?.imdbId, tmdbKey, omdbKey) {
+        val dCur = detail ?: return@LaunchedEffect
+        seasonMeta = SkipIntroService.getSeriesSeasonMetadata(
+            seriesName = series.name,
+            season = activeSeason,
+            existingImdb = dCur.imdbId,
+            tmdbKey = tmdbKey,
+            omdbKey = omdbKey
+        )
     }
 
     val d = detail
@@ -1503,11 +1524,12 @@ private fun SeriesDetailScreen(
             }
         }
         item {
+            val effectivePlot = d.plot.ifBlank { seasonMeta?.seriesPlot.orEmpty() }
             if (isCompact) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     AsyncImage(model = series.cover, contentDescription = series.name, contentScale = ContentScale.Crop, modifier = Modifier.size(160.dp, 236.dp).clip(RoundedCornerShape(16.dp)))
                     Text(series.name, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
-                    if (d.plot.isNotBlank()) Text(d.plot, color = LumaColors.Muted, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    if (effectivePlot.isNotBlank()) Text(effectivePlot, color = LumaColors.Muted, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                     OutlinedButton(onClick = onToggleFav, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                         Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista")
                     }
@@ -1517,7 +1539,7 @@ private fun SeriesDetailScreen(
                     AsyncImage(model = series.cover, contentDescription = series.name, contentScale = ContentScale.Crop, modifier = Modifier.size(150.dp, 220.dp).clip(RoundedCornerShape(16.dp)))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                         Text(series.name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-                        if (d.plot.isNotBlank()) Text(d.plot, color = LumaColors.Muted, fontSize = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        if (effectivePlot.isNotBlank()) Text(effectivePlot, color = LumaColors.Muted, fontSize = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                         OutlinedButton(onClick = onToggleFav) { Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista") }
                     }
                 }
@@ -1535,13 +1557,24 @@ private fun SeriesDetailScreen(
             val epKey = "ep_${ep.id}"
             val epDl = remember(epKey, downloadVersion) { downloadManager.findByKey(epKey) }
             val epDlState = remember(epKey, downloadVersion, epDl) { epDl?.let { downloadManager.getProgress(it).state } }
+            val epMeta = seasonMeta?.episodes?.get(ep.episodeNum)
+            val displayTitle = remember(ep.title, epMeta?.title) {
+                val cur = ep.title.trim()
+                val needsMeta = cur.isBlank() || cur.endsWith("-") || Regex("^Episódio\\s+\\d+$", RegexOption.IGNORE_CASE).matches(cur) ||
+                    Regex("S\\d+E\\d+\\s*-\\s*(Episódio\\s+\\d+)?$", RegexOption.IGNORE_CASE).containsMatchIn(cur)
+                if (needsMeta && !epMeta?.title.isNullOrBlank()) epMeta!!.title else ep.title
+            }
+            val displayPlot = ep.plot.ifBlank { epMeta?.plot.orEmpty() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(LumaColors.Card)
                     .tvFocusRing(14.dp)
-                    .clickable { onPlayEpisode(d, ep, if (prog != null && !prog.completed) prog.positionSec else 0L) }
+                    .clickable {
+                        val enrichedDetail = if (d.imdbId.isBlank() && !seasonMeta?.imdbId.isNullOrBlank()) d.copy(imdbId = seasonMeta!!.imdbId) else d
+                        onPlayEpisode(enrichedDetail, ep.copy(title = displayTitle), if (prog != null && !prog.completed) prog.positionSec else 0L)
+                    }
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -1551,8 +1584,22 @@ private fun SeriesDetailScreen(
                     Text("Ep. #${ep.absNum}", color = LumaColors.Muted, fontSize = 11.sp)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(ep.title, color = Color.White, fontWeight = FontWeight.Bold)
-                    if (ep.plot.isNotBlank()) Text(ep.plot, color = LumaColors.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(displayTitle, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (!epMeta?.rating.isNullOrBlank()) {
+                            Text(
+                                text = "★ ${epMeta!!.rating}" + (if (epMeta.ratingSource == "IMDb") " IMDb" else ""),
+                                color = LumaColors.Gold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0x28FACC15))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (displayPlot.isNotBlank()) Text(displayPlot, color = LumaColors.Muted, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     if (prog?.completed == true) Text("Assistido", color = Color(0xFF86EFAC), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 IconButton(
@@ -1709,12 +1756,15 @@ private fun SettingsScreen(
     onBufferMode: (String) -> Unit,
     onAspectMode: (String) -> Unit,
     onToggleLiveStreaming: (Boolean) -> Unit,
+    onSaveMetadataKeys: (String, String) -> Unit,
     onUpdateKidsList: (String, List<String>) -> Unit,
     onRefreshCatalog: () -> Unit,
     onLogoutAccount: () -> Unit
 ) {
     val kidsProfiles = appState.profiles.filter { it.isKids }
     var newTerm by remember { mutableStateOf("") }
+    var tmdbInput by remember(appState.tmdbApiKey) { mutableStateOf(appState.tmdbApiKey) }
+    var omdbInput by remember(appState.omdbApiKey) { mutableStateOf(appState.omdbApiKey) }
 
     LazyColumn(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item { Text("Ajustes", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold) }
@@ -1767,6 +1817,36 @@ private fun SettingsScreen(
                             newTerm = ""
                         }
                     }) { Text("+") }
+                }
+            }
+        }
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(LumaColors.Card)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Sinopses e Notas por Episódio (Opcional)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Sem chaves, o app usa TVMaze automaticamente. Cole chaves gratuitas abaixo para sinopses em PT-BR (TMDB) e nota IMDb oficial (OMDb).", color = LumaColors.Muted, fontSize = 12.sp)
+                OutlinedTextField(
+                    value = tmdbInput,
+                    onValueChange = { tmdbInput = it },
+                    label = { Text("TMDB API Key (PT-BR)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = omdbInput,
+                    onValueChange = { omdbInput = it },
+                    label = { Text("OMDb API Key (Nota IMDb)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(onClick = { onSaveMetadataKeys(tmdbInput, omdbInput) }) {
+                    Text("Salvar Chaves", fontWeight = FontWeight.Bold)
                 }
             }
         }

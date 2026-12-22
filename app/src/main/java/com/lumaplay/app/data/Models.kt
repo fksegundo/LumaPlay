@@ -142,7 +142,23 @@ data class AppState(
     val profileData: Map<String, ProfileData> = emptyMap(),
     val bufferMode: String = "balanced", // "low" | "balanced" | "high"
     val aspectMode: String = "fit",      // "fit" | "zoom" | "fill"
-    val enableLiveStreaming: Boolean = false
+    val enableLiveStreaming: Boolean = false,
+    val tmdbApiKey: String = "",
+    val omdbApiKey: String = ""
+)
+
+data class EpisodeMetadata(
+    val title: String = "",
+    val plot: String = "",
+    val rating: String = "",
+    val ratingSource: String = "" // "IMDb" | "TMDB" | "TVMaze"
+)
+
+data class SeasonMetadata(
+    val imdbId: String = "",
+    val seriesPlot: String = "",
+    val seriesRating: String = "",
+    val episodes: Map<Int, EpisodeMetadata> = emptyMap()
 )
 
 data class SkipSegment(
