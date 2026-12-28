@@ -4,6 +4,8 @@ Cliente nativo de mídia para **Android (Smartphones, Tablets, Android TV, Googl
 
 > **Aviso Legal (Disclaimer):** O **LumaPlay** é estritamente um reprodutor de mídia (player/cliente) de código aberto. Este repositório **não** fornece, hospeda, distribui nem promove listas IPTV, canais, filmes, séries ou qualquer conteúdo protegido por direitos autorais. O usuário é integralmente responsável por fornecer suas próprias credenciais de servidor legalmente autorizadas.
 
+![LumaPlay — Seleção de Perfis (Android TV / Projetor)](docs/screenshots/tv-profiles.png)
+
 ---
 
 ## Principais Recursos
@@ -41,7 +43,8 @@ Cliente nativo de mídia para **Android (Smartphones, Tablets, Android TV, Googl
 - `app/src/main/java/com/lumaplay/app/data/` — Cliente Xtream com cache em disco, `ProfileStore`, `KidsFilter`, `SkipIntroService` (AniSkip/IntroDB/TMDB/TVMaze/OMDb), `DownloadStore` e `TwitchResolver`.
 - `app/src/main/java/com/lumaplay/app/player/` — `PlayerActivity` (ExoPlayer + Overlay TV/Touch + PiP + Cast + Mini-Lista), `PlayerSession`, `DlnaCaster` e `KickEmbedActivity`.
 - `app/src/main/java/com/lumaplay/app/ui/` — Telas Compose adaptativas (`Screens.kt`) e tema/branding vetorial (`Theme.kt`).
-- `.github/workflows/build-apk.yml` — Build automático de APK via GitHub Actions.
+- `.github/workflows/build-apk.yml` — Build automático de APK debug em cada push na `main`.
+- `.github/workflows/release.yml` — Build, assinatura automática e publicação de **GitHub Release** com `SHA256SUMS.txt` ao enviar tags `v*`.
 
 ---
 
