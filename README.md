@@ -2,6 +2,8 @@
 
 Cliente nativo de mídia para **Android (Smartphones, Tablets, Android TV, Google TV, Fire Stick e Projetores Android)** desenvolvido em **Kotlin + Jetpack Compose + Media3 (ExoPlayer)** com suporte à API **Xtream Codes**.
 
+> Procurando a versão web para **Smart TVs Hisense (VIDAA OS)** com hospedagem via Docker / Cloudflare Workers / OpenWrt? Veja o projeto irmão: **[fksegundo/LumaPlay-TV](https://github.com/fksegundo/LumaPlay-TV)**.
+
 > **Aviso Legal (Disclaimer):** O **LumaPlay** é estritamente um reprodutor de mídia (player/cliente) de código aberto. Este repositório **não** fornece, hospeda, distribui nem promove listas IPTV, canais, filmes, séries ou qualquer conteúdo protegido por direitos autorais. O usuário é integralmente responsável por fornecer suas próprias credenciais de servidor legalmente autorizadas.
 
 ## Screenshots
