@@ -4,7 +4,17 @@ Cliente nativo de mídia para **Android (Smartphones, Tablets, Android TV, Googl
 
 > **Aviso Legal (Disclaimer):** O **LumaPlay** é estritamente um reprodutor de mídia (player/cliente) de código aberto. Este repositório **não** fornece, hospeda, distribui nem promove listas IPTV, canais, filmes, séries ou qualquer conteúdo protegido por direitos autorais. O usuário é integralmente responsável por fornecer suas próprias credenciais de servidor legalmente autorizadas.
 
-![LumaPlay — Seleção de Perfis (Android TV / Projetor)](docs/screenshots/tv-profiles.png)
+## Screenshots
+
+### Android TV / Projetores
+| Seleção de Perfis | Downloads Offline & Top Bar |
+| :---: | :---: |
+| ![Seleção de Perfis](docs/screenshots/tv-profiles.png) | ![Downloads Offline](docs/screenshots/tv-downloads.png) |
+
+### Smartphone (Retrato)
+<p align="center">
+  <img src="docs/screenshots/mobile-login.png" alt="Login Xtream Codes (Mobile)" width="280" />
+</p>
 
 ---
 
