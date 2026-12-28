@@ -142,7 +142,6 @@ fun Modifier.tvFocusRing(cornerRadius: Dp = 12.dp): Modifier = composed {
             color = if (focused) LumaColors.Accent else Color(0x22FFFFFF),
             shape = RoundedCornerShape(cornerRadius)
         )
-        .focusable()
 }
 
 fun parseHexColor(hex: String): Color = runCatching {

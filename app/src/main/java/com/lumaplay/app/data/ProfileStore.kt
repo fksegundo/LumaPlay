@@ -33,6 +33,11 @@ class ProfileStore(context: Context) {
         else AppState()
     }.getOrDefault(AppState())
 
+    fun reload() {
+        state = loadState()
+        account = loadAccount()
+    }
+
     private fun persist(newState: AppState) {
         state = newState
         runCatching { stateFile.writeText(json.encodeToString(newState)) }
@@ -189,5 +194,13 @@ class ProfileStore(context: Context) {
 
     fun setMetadataKeys(tmdbKey: String, omdbKey: String) {
         persist(state.copy(tmdbApiKey = tmdbKey.trim(), omdbApiKey = omdbKey.trim()))
+    }
+
+    fun setPreferredAudioLang(lang: String) {
+        persist(state.copy(preferredAudioLang = lang.trim().lowercase()))
+    }
+
+    fun setPreferredSubtitleLang(lang: String) {
+        persist(state.copy(preferredSubtitleLang = lang.trim().lowercase()))
     }
 }
