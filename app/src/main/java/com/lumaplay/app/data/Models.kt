@@ -144,7 +144,9 @@ data class AppState(
     val aspectMode: String = "fit",      // "fit" | "zoom" | "fill"
     val enableLiveStreaming: Boolean = false,
     val tmdbApiKey: String = "",
-    val omdbApiKey: String = ""
+    val omdbApiKey: String = "",
+    val preferredAudioLang: String = "",
+    val preferredSubtitleLang: String = ""
 )
 
 data class EpisodeMetadata(

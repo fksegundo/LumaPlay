@@ -1,36 +1,86 @@
-# LumaPlay Android (Celular/Tablet + Android TV)
+# LumaPlay Android
 
-Versão nativa Android em **Kotlin + Jetpack Compose + Media3 (ExoPlayer)** do **LumaPlay** — 100% standalone (conecta direto no servidor Xtream Codes, funcionando em 4G/5G fora de casa e na Android TV / Google TV / Fire Stick no mesmo APK).
+Cliente nativo de mídia para **Android (Smartphones, Tablets, Android TV, Google TV, Fire Stick e Projetores Android)** desenvolvido em **Kotlin + Jetpack Compose + Media3 (ExoPlayer)** com suporte à API **Xtream Codes**.
 
-## Recursos Incluídos
-- **Identidade Visual LumaPlay:** Logo vetorial customizada, wordmark **LUMAPLAY** e ícone único no launcher (compatível com smartphones e Android TV).
-- **Layout Adaptativo:**
-  - **Celular (Retrato):** Top Bar compacta de 1 linha + Bottom Navigation Bar.
-  - **Celular (Paisagem) / Tablet / Android TV:** Top Bar de 1 linha com suporte completo a toque e controle remoto (D-Pad).
-- **Multi-Perfis** como tela inicial (*Quem está assistindo?*), com favoritos, *Continuar Assistindo* (long-press para remover) e preferências isoladas por perfil.
-- **Perfil Infantil (Kids)** com allowlist curada até 10 anos (editável nas Configurações) e blocklist de segurança com regex pré-compilada.
-- **Catálogo Completo & Performance:**
-  - Filtros por categoria, ordenação (Padrão, A–Z, Recentes) e grades responsivas de pôsteres em **Filmes**, **Séries** e **TV ao Vivo**.
-  - Cache em disco de 30 minutos para catálogo, carregamento assíncrono em paralelo e cache de imagens (RAM + 120 MB disco) com remoção de `Referer` para ícones Imgur.
-  - Aba **Live Streaming** (Twitch + Kick) desativada por padrão no Android e ativável em **Configurações**.
-- **Player Nativo Media3 / ExoPlayer:**
-  - Suporte a `.m3u8`, `.mp4`, `.mkv`, 4K HDR (badge 4K CinemaScope), faixas de **Áudio** e **Legendas**, **Proporção de Tela**, **Controle de Buffer** (`DefaultLoadControl`) e **Pular Abertura** (AniSkip + IntroDB).
-  - **Transmitir / Espelhar para TV:** Descoberta automática de TVs **DLNA/UPnP** na Wi-Fi com controles remotos (Play/Pause/Stop) + atalho direto para **Smart View / Cast** do Android.
-  - **Picture-in-Picture (PiP):** Janelinha flutuante automática ao trocar de app (ou pelo botão `⧉ PiP`), com controles remotos de Play/Pause e ±10s.
-  - **Downloads Offline & Modo Offline Automático:** Baixe filmes e episódios em segundo plano pelo `DownloadManager` nativo; ao abrir o app sem internet, entra automaticamente na tela de **Downloads** para assistir tudo offline.
+> **Aviso Legal (Disclaimer):** O **LumaPlay** é estritamente um reprodutor de mídia (player/cliente) de código aberto. Este repositório **não** fornece, hospeda, distribui nem promove listas IPTV, canais, filmes, séries ou qualquer conteúdo protegido por direitos autorais. O usuário é integralmente responsável por fornecer suas próprias credenciais de servidor legalmente autorizadas.
+
+---
+
+## Principais Recursos
+
+### Interface Adaptativa (Toque + Controle Remoto D-Pad)
+- **Smartphone (Retrato):** barra superior compacta + navegação inferior (*Bottom Navigation Bar*).
+- **Tablet / Paisagem / Android TV / Projetores:** barra superior unificada com relógio integrado, navegação 100% por controle remoto (D-Pad), anéis de foco de alto contraste e seletor de temporadas acessível.
+- **Navegação hierárquica no botão Voltar:** retorna entre telas internas e exige **duplo clique no Voltar** (*"Pressione Voltar novamente para sair"*) na tela inicial para evitar saídas acidentais.
+
+### Multi-Perfis & Controle Parental
+- Tela inicial *"Quem está assistindo?"* com histórico, favoritos, **Continuar Assistindo** e preferências isoladas por perfil.
+- **Perfil Infantil (Kids):** allowlist curada (editável nos Ajustes) combinada com blocklist de segurança via regex pré-compilada.
+
+### Catálogo, Metadados & Continuar Assistindo
+- **Continuar Assistindo inteligente:** retoma exatamente no episódio e minuto onde parou — ou avança automaticamente para o **próximo episódio** quando o anterior já foi concluído (`>= 90%`).
+- Filtros por categoria, ordenação (*Padrão*, *Recentes*, *Melhor Nota*, *A–Z*), busca global e cache em disco de 30 minutos + cache de imagens Coil (RAM + 120 MB disco).
+- Sinopses e notas por episódio via **TVMaze** (automático) com suporte opcional a chaves **TMDB (PT-BR)** e **OMDb (IMDb)**.
+
+### Player Nativo Media3 / ExoPlayer
+- Overlay unificado em Jetpack Compose (funciona igualmente bem por **toque** e **controle remoto D-Pad**), com ocultação automática durante a reprodução:
+  - Barra de progresso com **aceleração progressiva** pelo D-Pad (`10s → 30s → 60s → 120s`);
+  - Controles de **Episódio Anterior / Próximo Episódio**, `-10s`, `Play/Pause`, `+10s`, **Banner "Próximo Episódio"** nos últimos 20s e **auto-play** ao fim do episódio;
+  - **Pular Abertura / Recap / Encerramento** (AniSkip + IntroDB) com atalho direto no botão **OK** do controle remoto;
+  - Badge de resolução (`4K UHD`, `1080p FHD`, `720p HD`), previsão **"Termina às HH:MM"** e relógio integrado;
+  - Seleção de **Proporção de Tela**, **Faixas de Áudio** e **Legendas** com memória automática do idioma preferido;
+  - **TV ao Vivo estilo TiviMate:** zapping rápido com `▲`/`▼` (ou `CH+`/`CH-`), **Mini-Lista lateral de Canais** com filtro de Favoritos (`◀` ou `☰ Canais`) e reconexão automática em quedas de sinal.
+- **Transmitir / Espelhar:** descoberta automática de TVs **DLNA/UPnP** na rede Wi-Fi + atalho para **Smart View / Cast** do Android.
+- **Picture-in-Picture (PiP):** janela flutuante com controles remotos de Play/Pause e `±10s`.
+- **Downloads Offline:** download em segundo plano pelo `DownloadManager` nativo e entrada automática no modo Offline quando sem internet.
+
+---
 
 ## Estrutura do Projeto
-- `app/src/main/java/com/lumaplay/app/data/` — Cliente Xtream com cache em disco, armazenamento de perfis, filtro Kids e serviço Skip Intro.
-- `app/src/main/java/com/lumaplay/app/player/` — `PlayerActivity` (ExoPlayer + PiP + Cast UI), `DlnaCaster` (SSDP/AVTransport) e `KickEmbedActivity`.
-- `app/src/main/java/com/lumaplay/app/ui/` — Telas Compose adaptativas (`Screens.kt`), logo vetorial (`LumaBranding.kt`) e tema (`Theme.kt`).
-- `.github/workflows/build-apk.yml` — Build automático de APK no GitHub Actions.
 
-## Como Compilar e Instalar
+- `app/src/main/java/com/lumaplay/app/data/` — Cliente Xtream com cache em disco, `ProfileStore`, `KidsFilter`, `SkipIntroService` (AniSkip/IntroDB/TMDB/TVMaze/OMDb), `DownloadStore` e `TwitchResolver`.
+- `app/src/main/java/com/lumaplay/app/player/` — `PlayerActivity` (ExoPlayer + Overlay TV/Touch + PiP + Cast + Mini-Lista), `PlayerSession`, `DlnaCaster` e `KickEmbedActivity`.
+- `app/src/main/java/com/lumaplay/app/ui/` — Telas Compose adaptativas (`Screens.kt`) e tema/branding vetorial (`Theme.kt`).
+- `.github/workflows/build-apk.yml` — Build automático de APK via GitHub Actions.
+
+---
+
+## Como Compilar Localmente
+
+Pré-requisitos: **JDK 17**, **Gradle 8.9** e **Android SDK 35**.
+
 ```bash
-# Compilar APK de debug localmente (JDK 17 + Gradle 8.9 + Android SDK 35)
+# Compilar APK de debug
 gradle assembleDebug
 
-# Instalar no celular via ADB (USB ou Depuração por Wi-Fi)
+# Instalar via ADB (USB ou Wi-Fi)
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
-O APK gerado fica em `app/build/outputs/apk/debug/app-debug.apk`.
+
+### Build de Release Assinado (opcional)
+Crie um arquivo `.env` local (ignorado pelo git) com o caminho e credenciais da sua keystore:
+
+```env
+KEYSTORE_PATH=/caminho/para/sua-chave.jks
+KEYSTORE_ALIAS=lumaplay
+KEYSTORE_PASS=sua-senha
+KEY_PASS=sua-senha
+```
+
+```bash
+set -a && source .env && set +a
+gradle assembleRelease -x lintVitalRelease
+zipalign -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk /tmp/aligned.apk
+apksigner sign \
+  --ks "$KEYSTORE_PATH" \
+  --ks-key-alias "$KEYSTORE_ALIAS" \
+  --ks-pass "pass:$KEYSTORE_PASS" \
+  --key-pass "pass:$KEY_PASS" \
+  --out LumaPlay-release.apk /tmp/aligned.apk
+```
+
+---
+
+## Licença
+
+Distribuído sob a licença **MIT**. Veja [LICENSE](LICENSE) para mais detalhes.

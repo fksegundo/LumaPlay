@@ -1,10 +1,13 @@
 package com.lumaplay.app.ui
 
+import android.app.Activity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -22,28 +25,36 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.lumaplay.app.data.*
 import com.lumaplay.app.player.KickEmbedActivity
 import com.lumaplay.app.player.PlayerActivity
+import com.lumaplay.app.player.PlayerSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
@@ -62,12 +73,26 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
     var snackMsg by remember { mutableStateOf<String?>(null) }
     var isOnline by remember { mutableStateOf(OfflineDownloadManager.isOnline(ctx)) }
     var downloadVersion by remember { mutableIntStateOf(0) }
+    var lastBackPressAt by remember { mutableLongStateOf(0L) }
 
     fun refreshState() {
         appState = store.state
         activeProfile?.let { cur ->
             activeProfile = appState.profiles.find { it.id == cur.id }
         }
+    }
+
+    // Reload ProfileStore whenever returning from PlayerActivity so Continue Watching updates immediately
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                store.reload()
+                refreshState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // 1. Account Login Screen (standalone)
@@ -110,6 +135,25 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
     val prof = activeProfile!!
     val profData = appState.profileData[prof.id] ?: ProfileData()
     val inDetail = selectedSeries != null || selectedVod != null
+
+    // Hierarchical Back navigation + double-press Back to exit at root
+    BackHandler(enabled = true) {
+        when {
+            selectedSeries != null -> selectedSeries = null
+            selectedVod != null -> selectedVod = null
+            activeTab == "ondemand" && onDemandSub != "all" -> onDemandSub = "all"
+            activeTab != "ondemand" -> activeTab = "ondemand"
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressAt < 2500L) {
+                    (ctx as? Activity)?.finish()
+                } else {
+                    lastBackPressAt = now
+                    snackMsg = "Pressione Voltar novamente para sair"
+                }
+            }
+        }
+    }
 
     // 3. Adaptive Shell: Mobile Portrait (1-line Top Bar + Bottom Nav) vs Landscape/Tablet/TV (1-line Top Bar)
     Scaffold(
@@ -177,6 +221,7 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                         refreshState()
                     },
                     onPlayEpisode = { detail, ep, resumeSec ->
+                        PlayerSession.setSeriesQueue(detail, ep.id, ep.season, ep.episodeNum)
                         val absTxt = if (ep.absNum > 0) " (Ep. #${ep.absNum})" else ""
                         val localUri = downloadManager.getLocalFileUriIfReady("ep_${ep.id}")
                         ctx.startActivity(
@@ -245,17 +290,83 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     onOpenSeries = { selectedSeries = it },
                     onResumeContinue = { entry ->
                         if (entry.type == "vod") {
+                            val localUri = downloadManager.getLocalFileUriIfReady("vod_${entry.id}")
                             ctx.startActivity(
                                 PlayerActivity.createIntent(
                                     context = ctx, type = "vod",
-                                    url = client.vodUrl(entry.id.toIntOrNull() ?: 0, entry.ext),
-                                    title = entry.name, subtitle = "Filme VOD",
+                                    url = localUri ?: client.vodUrl(entry.id.toIntOrNull() ?: 0, entry.ext),
+                                    title = entry.name,
+                                    subtitle = if (localUri != null) "Filme • Offline" else "Filme VOD",
                                     resumeSec = entry.positionSec, profileId = prof.id,
                                     itemId = entry.id, poster = entry.poster, ext = entry.ext
                                 )
                             )
                         } else {
-                            selectedSeries = SeriesItem(entry.id.toIntOrNull() ?: 0, entry.name, entry.poster)
+                            val isFinished = entry.completed || (entry.durationSec > 10 && entry.positionSec.toDouble() / entry.durationSec.toDouble() >= 0.9)
+                            if (!isFinished && entry.episodeId.isNotBlank()) {
+                                PlayerSession.clearSeriesQueue()
+                                val absTxt = if (entry.absNum > 0) " (Ep. #${entry.absNum})" else ""
+                                val localUri = downloadManager.getLocalFileUriIfReady("ep_${entry.episodeId}")
+                                val epTitlePart = if (entry.episodeTitle.isNotBlank()) " — ${entry.episodeTitle}" else ""
+                                ctx.startActivity(
+                                    PlayerActivity.createIntent(
+                                        context = ctx,
+                                        type = "series",
+                                        url = localUri ?: client.episodeUrl(entry.episodeId, entry.ext),
+                                        title = entry.name,
+                                        subtitle = "T${entry.season}E${entry.episodeNum}$absTxt$epTitlePart" + (if (localUri != null) " • Offline" else ""),
+                                        resumeSec = entry.positionSec,
+                                        profileId = prof.id,
+                                        itemId = entry.id,
+                                        poster = entry.poster,
+                                        ext = entry.ext,
+                                        season = entry.season,
+                                        epNum = entry.episodeNum,
+                                        absNum = entry.absNum,
+                                        epId = entry.episodeId,
+                                        epTitle = entry.episodeTitle
+                                    )
+                                )
+                            } else {
+                                val seriesItem = SeriesItem(entry.id.toIntOrNull() ?: 0, entry.name, entry.poster)
+                                scope.launch {
+                                    snackMsg = "Carregando próximo episódio..."
+                                    val detail = runCatching { client.getSeriesDetail(seriesItem) }.getOrNull()
+                                    val allEps = detail?.allEpisodes.orEmpty()
+                                    val curIdx = allEps.indexOfFirst {
+                                        (entry.episodeId.isNotBlank() && it.id == entry.episodeId) ||
+                                            (it.season == entry.season && it.episodeNum == entry.episodeNum)
+                                    }
+                                    val nextEp = if (curIdx >= 0 && curIdx + 1 < allEps.size) allEps[curIdx + 1] else null
+                                    if (detail != null && nextEp != null) {
+                                        PlayerSession.setSeriesQueue(detail, nextEp.id, nextEp.season, nextEp.episodeNum)
+                                        val absTxt = if (nextEp.absNum > 0) " (Ep. #${nextEp.absNum})" else ""
+                                        val localUri = downloadManager.getLocalFileUriIfReady("ep_${nextEp.id}")
+                                        ctx.startActivity(
+                                            PlayerActivity.createIntent(
+                                                context = ctx,
+                                                type = "series",
+                                                url = localUri ?: client.episodeUrl(nextEp.id, nextEp.ext),
+                                                title = detail.series.name,
+                                                subtitle = "T${nextEp.season}E${nextEp.episodeNum}$absTxt — ${nextEp.title}" + (if (localUri != null) " • Offline" else ""),
+                                                resumeSec = 0L,
+                                                profileId = prof.id,
+                                                itemId = detail.series.seriesId.toString(),
+                                                poster = detail.series.cover,
+                                                ext = nextEp.ext,
+                                                season = nextEp.season,
+                                                epNum = nextEp.episodeNum,
+                                                absNum = nextEp.absNum,
+                                                epId = nextEp.id,
+                                                epTitle = nextEp.title,
+                                                imdbId = detail.imdbId
+                                            )
+                                        )
+                                    } else {
+                                        selectedSeries = seriesItem
+                                    }
+                                }
+                            }
                         }
                     },
                     onRemoveContinue = { entryId ->
@@ -273,13 +384,15 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                         refreshState()
                         snackMsg = if (added) "Adicionado aos Favoritos" else "Removido dos Favoritos"
                     },
-                    onPlayChannel = { ch ->
+                    onPlayChannel = { ch, queue ->
+                        PlayerSession.setLiveQueue(queue, ch.streamId)
                         ctx.startActivity(
                             PlayerActivity.createIntent(
                                 context = ctx, type = "live",
                                 url = client.liveUrl(ch.streamId),
                                 title = ch.name, subtitle = "TV ao Vivo",
-                                profileId = prof.id, itemId = ch.streamId.toString()
+                                profileId = prof.id, itemId = ch.streamId.toString(),
+                                poster = ch.streamIcon
                             )
                         )
                     }
@@ -356,7 +469,16 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     isCompact = isCompact,
                     client = client,
                     onPlayChannel = { ch ->
-                        ctx.startActivity(PlayerActivity.createIntent(ctx, "live", client.liveUrl(ch.streamId), ch.name, "TV ao Vivo"))
+                        PlayerSession.setLiveQueue(listOf(ch), ch.streamId)
+                        ctx.startActivity(
+                            PlayerActivity.createIntent(
+                                context = ctx, type = "live",
+                                url = client.liveUrl(ch.streamId),
+                                title = ch.name, subtitle = "TV ao Vivo",
+                                profileId = prof.id, itemId = ch.streamId.toString(),
+                                poster = ch.streamIcon
+                            )
+                        )
                     },
                     onOpenVod = { selectedVod = it },
                     onOpenSeries = { selectedSeries = it }
@@ -478,6 +600,22 @@ private fun AdaptiveTopBar(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
+                )
+            }
+            if (!isCompact) {
+                var clockNow by remember { mutableStateOf(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())) }
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        clockNow = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                        kotlinx.coroutines.delay(15_000L)
+                    }
+                }
+                Text(
+                    text = clockNow,
+                    color = Color(0xFFCBD5E1),
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(start = 4.dp)
                 )
             }
         }
@@ -656,6 +794,25 @@ private fun ProfileSelectorScreen(
     var isKids by remember { mutableStateOf(false) }
     val colors = listOf("#3B82F6", "#8B5CF6", "#06B6D4", "#10B981", "#F59E0B", "#EC4899")
     var chosenColor by remember { mutableStateOf(colors.first()) }
+    val ctx = LocalContext.current
+    var lastBackAt by remember { mutableLongStateOf(0L) }
+    var exitHint by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = true) {
+        when {
+            creating && profiles.isNotEmpty() -> creating = false
+            manage -> manage = false
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackAt < 2500L) {
+                    (ctx as? Activity)?.finish()
+                } else {
+                    lastBackAt = now
+                    exitHint = "Pressione Voltar novamente para sair"
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -791,7 +948,23 @@ private fun ProfileSelectorScreen(
             }
         }
 
-        Spacer(Modifier.height(4.dp))
+        if (exitHint != null) {
+            LaunchedEffect(exitHint) {
+                kotlinx.coroutines.delay(2400)
+                exitHint = null
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xEE0F172A))
+                    .border(1.5.dp, LumaColors.Accent, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                Text(exitHint ?: "", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            }
+        } else {
+            Spacer(Modifier.height(4.dp))
+        }
     }
 }
 
@@ -1066,8 +1239,11 @@ private fun OnDemandScreen(
                                 }
                                 Column(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
                                     Text(e.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val sub = if (e.type == "series") "T${e.season}E${e.episodeNum}" + (if (e.absNum > 0) " • Ep. #${e.absNum}" else "") else "Filme"
-                                    Text(sub, color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                                    val sub = if (e.type == "series") {
+                                        if (e.completed) "T${e.season}E${e.episodeNum} concluído • Próximo ep."
+                                        else "T${e.season}E${e.episodeNum}" + (if (e.absNum > 0) " • Ep. #${e.absNum}" else "")
+                                    } else "Filme"
+                                    Text(sub, color = if (e.completed) LumaColors.Accent else Color(0xFFCBD5E1), fontSize = 12.sp, fontWeight = if (e.completed) FontWeight.Bold else FontWeight.Normal)
                                     Spacer(Modifier.height(6.dp))
                                     LinearProgressIndicator(
                                         progress = { pct },
@@ -1219,7 +1395,7 @@ private fun LiveTvScreen(
     profData: ProfileData,
     client: XtreamClient,
     onToggleFav: (LiveChannel) -> Unit,
-    onPlayChannel: (LiveChannel) -> Unit
+    onPlayChannel: (LiveChannel, List<LiveChannel>) -> Unit
 ) {
     var channels by remember { mutableStateOf<List<LiveChannel>>(emptyList()) }
     var categories by remember { mutableStateOf<List<XtreamCategory>>(emptyList()) }
@@ -1315,7 +1491,7 @@ private fun LiveTvScreen(
                         .clip(RoundedCornerShape(14.dp))
                         .background(LumaColors.Card)
                         .tvFocusRing(14.dp)
-                        .clickable { onPlayChannel(ch) }
+                        .clickable { onPlayChannel(ch, shown) }
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1493,7 +1669,16 @@ private fun SeriesDetailScreen(
     LaunchedEffect(series.seriesId) {
         val d = runCatching { client.getSeriesDetail(series) }.getOrNull()
         detail = d
-        if (d != null && d.seasons.isNotEmpty()) activeSeason = d.seasons.first()
+        if (d != null && d.seasons.isNotEmpty()) {
+            val lastWatchedSeason = profData.continueWatching
+                .find { it.entryId == "series:${series.seriesId}" }
+                ?.season
+            activeSeason = if (lastWatchedSeason != null && lastWatchedSeason in d.seasons) {
+                lastWatchedSeason
+            } else {
+                d.seasons.first()
+            }
+        }
     }
 
     LaunchedEffect(series.seriesId, activeSeason, detail?.imdbId, tmdbKey, omdbKey) {
@@ -1524,7 +1709,13 @@ private fun SeriesDetailScreen(
         contentPadding = PaddingValues(vertical = 16.dp)
     ) {
         item {
-            IconButton(onClick = onBack, modifier = Modifier.clip(CircleShape).background(Color(0x22FFFFFF))) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0x22FFFFFF))
+                    .tvFocusRing(999.dp)
+            ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar", tint = Color.White)
             }
         }
@@ -1551,9 +1742,60 @@ private fun SeriesDetailScreen(
             }
         }
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
                 items(d.seasons) { sKey ->
-                    FilterChip(selected = activeSeason == sKey, onClick = { activeSeason = sKey }, label = { Text("Temporada $sKey") })
+                    val isSelected = activeSeason == sKey
+                    var isFocused by remember { mutableStateOf(false) }
+                    val bgColor = when {
+                        isSelected && isFocused -> Color.White
+                        isSelected -> LumaColors.Accent
+                        isFocused -> Color(0xFF263552)
+                        else -> Color(0xFF161D2E)
+                    }
+                    val borderColor = when {
+                        isFocused -> Color.White
+                        isSelected -> Color(0xFFBAE6FD)
+                        else -> Color(0xFF334155)
+                    }
+                    val borderWidth = when {
+                        isFocused -> 3.dp
+                        isSelected -> 2.dp
+                        else -> 1.dp
+                    }
+                    val textColor = when {
+                        isSelected -> Color(0xFF070A10)
+                        isFocused -> Color.White
+                        else -> Color(0xFFCBD5E1)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(bgColor)
+                            .border(borderWidth, borderColor, RoundedCornerShape(12.dp))
+                            .onFocusChanged { isFocused = it.isFocused }
+                            .clickable { activeSeason = sKey }
+                            .padding(horizontal = 18.dp, vertical = 11.dp)
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color(0xFF070A10),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = "Temporada $sKey",
+                            color = textColor,
+                            fontWeight = if (isSelected || isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                    }
                 }
             }
         }
