@@ -72,8 +72,13 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.lumaplay.app.data.*
+import com.lumaplay.app.ui.LiveChannelBadge
 import com.lumaplay.app.ui.LumaColors
+import com.lumaplay.app.ui.PlaybackSourceDialog
+import com.lumaplay.app.ui.PlaybackSourcePicker
 import com.lumaplay.app.ui.tvFocusRing
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -85,7 +90,7 @@ class PlayerActivity : ComponentActivity() {
 
     private var exoPlayer: ExoPlayer? = null
     private lateinit var store: ProfileStore
-    private lateinit var xtreamClient: XtreamClient
+    private lateinit var contentClient: ContentClient
     private lateinit var downloadManager: OfflineDownloadManager
     private val inPipModeState = mutableStateOf(false)
     private var videoAspectRatio = Rational(16, 9)
@@ -193,8 +198,8 @@ class PlayerActivity : ComponentActivity() {
         hideSystemBars()
 
         store = ProfileStore(this)
-        xtreamClient = XtreamClient(store.account, cacheDir)
-        downloadManager = OfflineDownloadManager(this)
+        contentClient = PlayerSession.contentClientFor(store.source) ?: store.source.createClient(this)
+        downloadManager = OfflineDownloadManager(this, enabled = store.source.kind == SourceKind.XTREAM)
 
         val initType = intent.getStringExtra(EXTRA_TYPE) ?: "vod"
         isLiveContent = (initType == "live" || initType == "twitch")
@@ -313,7 +318,7 @@ class PlayerActivity : ComponentActivity() {
             var interactionNonce by remember { mutableIntStateOf(0) }
             var isPlaying by remember { mutableStateOf(player.isPlaying) }
             var isBuffering by remember { mutableStateOf(player.playbackState == Player.STATE_BUFFERING) }
-            var bufferingMsg by remember { mutableStateOf("Carregando...") }
+            var bufferingMsg by remember { mutableStateOf("Carregando $initTitle...") }
             var currentPosMs by remember { mutableLongStateOf(0L) }
             var durationMs by remember { mutableLongStateOf(0L) }
             var isScrubbing by remember { mutableStateOf(false) }
@@ -321,6 +326,9 @@ class PlayerActivity : ComponentActivity() {
             var feedbackPill by remember { mutableStateOf<String?>(null) }
             var playbackError by remember { mutableStateOf<String?>(null) }
             var reconnectAttempts by remember { mutableIntStateOf(0) }
+            var mediaSwitchJob by remember { mutableStateOf<Job?>(null) }
+            val sourcePicker = remember { PlaybackSourcePicker() }
+            PlaybackSourceDialog(sourcePicker)
 
             // Progressive seekbar acceleration state
             var scrubStreak by remember { mutableIntStateOf(0) }
@@ -397,86 +405,131 @@ class PlayerActivity : ComponentActivity() {
                 seekBy(dir * stepSec * 1000L)
             }
 
-            fun switchToEpisode(targetEp: EpisodeItem, targetIndex: Int) {
-                // Save current episode progress before switching
-                val pos = player.currentPosition.coerceAtLeast(0L)
-                val dur = player.duration.coerceAtLeast(0L)
-                if (profileId.isNotBlank() && dur > 10_000) {
-                    saveProgressNow(
-                        profileId, activeType, activeItemId, activeTitle, activePoster, activeExt,
-                        activeSeason, activeEpNum, activeAbsNum, activeEpId, activeEpTitle,
-                        pos / 1000, dur / 1000
-                    )
+            fun switchToEpisode(targetEp: EpisodeItem, targetIndex: Int, manual: Boolean = true) {
+                mediaSwitchJob?.cancel()
+                mediaSwitchJob = scope.launch {
+                    // Save current episode progress before switching
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val dur = player.duration.coerceAtLeast(0L)
+                    if (profileId.isNotBlank() && dur > 10_000) {
+                        saveProgressNow(
+                            profileId, activeType, activeItemId, activeTitle, activePoster, activeExt,
+                            activeSeason, activeEpNum, activeAbsNum, activeEpId, activeEpTitle,
+                            pos / 1000, dur / 1000
+                        )
+                    }
+
+                    val localUri = downloadManager.getLocalFileUriIfReady("ep_${targetEp.id}")
+                    val preferred = if (profileId.isNotBlank()) store.dataFor(profileId).episodeVersions[activeItemId] else null
+                    if (localUri == null) {
+                        feedbackPill = if (preferred == null) "Buscando versões de T${targetEp.season}E${targetEp.episodeNum}..."
+                        else "Carregando T${targetEp.season}E${targetEp.episodeNum}..."
+                    }
+                    val options = localUri?.let { listOf(PlaybackOption(it)) } ?: try {
+                        when {
+                            preferred != null -> listOfNotNull(contentClient.preferredEpisodeOption(targetEp.id, targetEp.ext, preferred))
+                            manual -> contentClient.episodeOptions(targetEp.id, targetEp.ext)
+                            else -> listOfNotNull(contentClient.episodeUrl(targetEp.id, targetEp.ext)?.let { PlaybackOption(it) })
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    if (options.isEmpty()) {
+                        feedbackPill = "Episódio indisponível"
+                        wakeControls()
+                        return@launch
+                    }
+                    val picked = if (manual && preferred == null) sourcePicker.choose(options) else options.firstOrNull()
+                    if (picked == null) return@launch
+                    if (manual && preferred == null && options.size > 1 && profileId.isNotBlank()) {
+                        picked.toEpisodeVersionPreference()?.let { store.setEpisodeVersion(profileId, activeItemId, it) }
+                    }
+                    val newUrl = picked.url
+                    val absTxt = if (targetEp.absNum > 0) " (Ep. #${targetEp.absNum})" else ""
+                    val optionInfo = listOf(picked.source, picked.quality).filter { it.isNotBlank() }.joinToString(" • ")
+                    val newSub = "T${targetEp.season}E${targetEp.episodeNum}$absTxt — ${targetEp.title}" +
+                        (if (localUri != null) " • Offline" else "") +
+                        (if (optionInfo.isBlank()) "" else " • $optionInfo")
+
+                    curUrl = newUrl
+                    curSubtitle = newSub
+                    curExt = targetEp.ext
+                    curSeason = targetEp.season
+                    curEpNum = targetEp.episodeNum
+                    curAbsNum = targetEp.absNum
+                    curEpId = targetEp.id
+                    curEpTitle = targetEp.title
+                    curEpIndex = targetIndex
+                    PlayerSession.currentEpisodeIndex = targetIndex
+
+                    activeExt = targetEp.ext
+                    activeSeason = targetEp.season
+                    activeEpNum = targetEp.episodeNum
+                    activeAbsNum = targetEp.absNum
+                    activeEpId = targetEp.id
+                    activeEpTitle = targetEp.title
+
+                    showNextEpBanner = false
+                    nextEpDismissed = false
+                    skipSegments = emptyList()
+                    activeSkip = null
+                    playbackError = null
+                    resBadge = ""
+                    preferredTracksAppliedForUrl = ""
+                    bufferingMsg = "Carregando T${targetEp.season}E${targetEp.episodeNum}..."
+
+                    player.setMediaItem(MediaItem.fromUri(newUrl))
+                    player.prepare()
+                    player.playWhenReady = true
+                    feedbackPill = "T${targetEp.season}E${targetEp.episodeNum}"
+                    wakeControls()
                 }
-
-                val localUri = downloadManager.getLocalFileUriIfReady("ep_${targetEp.id}")
-                val newUrl = localUri ?: xtreamClient.episodeUrl(targetEp.id, targetEp.ext)
-                val absTxt = if (targetEp.absNum > 0) " (Ep. #${targetEp.absNum})" else ""
-                val newSub = "T${targetEp.season}E${targetEp.episodeNum}$absTxt — ${targetEp.title}" +
-                    (if (localUri != null) " • Offline" else "")
-
-                curUrl = newUrl
-                curSubtitle = newSub
-                curExt = targetEp.ext
-                curSeason = targetEp.season
-                curEpNum = targetEp.episodeNum
-                curAbsNum = targetEp.absNum
-                curEpId = targetEp.id
-                curEpTitle = targetEp.title
-                curEpIndex = targetIndex
-                PlayerSession.currentEpisodeIndex = targetIndex
-
-                activeExt = targetEp.ext
-                activeSeason = targetEp.season
-                activeEpNum = targetEp.episodeNum
-                activeAbsNum = targetEp.absNum
-                activeEpId = targetEp.id
-                activeEpTitle = targetEp.title
-
-                showNextEpBanner = false
-                nextEpDismissed = false
-                skipSegments = emptyList()
-                activeSkip = null
-                playbackError = null
-                resBadge = ""
-                preferredTracksAppliedForUrl = ""
-                bufferingMsg = "Carregando T${targetEp.season}E${targetEp.episodeNum}..."
-
-                player.setMediaItem(MediaItem.fromUri(newUrl))
-                player.prepare()
-                player.playWhenReady = true
-                feedbackPill = "T${targetEp.season}E${targetEp.episodeNum}"
-                wakeControls()
             }
 
             fun switchToChannel(ch: LiveChannel, indexInQueue: Int) {
-                val newUrl = xtreamClient.liveUrl(ch.streamId)
-                curUrl = newUrl
-                curTitle = ch.name
-                curSubtitle = "TV ao Vivo"
-                curItemId = ch.streamId.toString()
-                curPoster = ch.streamIcon
-                if (indexInQueue >= 0) {
-                    curChannelIndex = indexInQueue
-                    PlayerSession.currentChannelIndex = indexInQueue
+                mediaSwitchJob?.cancel()
+                mediaSwitchJob = scope.launch {
+                    val newUrl = try {
+                        contentClient.liveUrl(ch.streamId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (newUrl.isNullOrBlank()) {
+                        feedbackPill = "Canal indisponível"
+                        wakeControls()
+                        return@launch
+                    }
+                    curUrl = newUrl
+                    curTitle = ch.name
+                    curSubtitle = "TV ao Vivo" + ch.originLabel.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+                    curItemId = ch.streamId.toString()
+                    curPoster = ch.streamIcon
+                    if (indexInQueue >= 0) {
+                        curChannelIndex = indexInQueue
+                        PlayerSession.currentChannelIndex = indexInQueue
+                    }
+
+                    activeItemId = ch.streamId.toString()
+                    activeTitle = ch.name
+                    activePoster = ch.streamIcon
+                    isFav = computeIsFav()
+
+                    playbackError = null
+                    reconnectAttempts = 0
+                    resBadge = ""
+                    preferredTracksAppliedForUrl = ""
+                    bufferingMsg = "Sintonizando ${ch.name}..."
+
+                    player.setMediaItem(MediaItem.fromUri(newUrl))
+                    player.prepare()
+                    player.playWhenReady = true
+                    feedbackPill = ch.name
+                    wakeControls()
                 }
-
-                activeItemId = ch.streamId.toString()
-                activeTitle = ch.name
-                activePoster = ch.streamIcon
-                isFav = computeIsFav()
-
-                playbackError = null
-                reconnectAttempts = 0
-                resBadge = ""
-                preferredTracksAppliedForUrl = ""
-                bufferingMsg = "Sintonizando ${ch.name}..."
-
-                player.setMediaItem(MediaItem.fromUri(newUrl))
-                player.prepare()
-                player.playWhenReady = true
-                feedbackPill = ch.name
-                wakeControls()
             }
 
             fun zapChannel(delta: Int) {
@@ -491,7 +544,8 @@ class PlayerActivity : ComponentActivity() {
                 val idInt = curItemId.toIntOrNull() ?: return
                 val added = when (initType) {
                     "live" -> {
-                        val ch = liveChannels.getOrNull(curChannelIndex)
+                        val ch = liveChannels.find { it.streamId == idInt }
+                            ?: liveChannels.getOrNull(curChannelIndex)
                             ?: LiveChannel(streamId = idInt, name = curTitle, streamIcon = curPoster)
                         store.toggleFavChannel(profileId, ch)
                     }
@@ -520,7 +574,7 @@ class PlayerActivity : ComponentActivity() {
                     val sId = curItemId.toIntOrNull() ?: 0
                     if (sId > 0) {
                         val detail = runCatching {
-                            xtreamClient.getSeriesDetail(SeriesItem(sId, curTitle, curPoster))
+                            contentClient.getSeriesDetail(SeriesItem(sId, curTitle, curPoster))
                         }.getOrNull()
                         if (detail != null && detail.allEpisodes.isNotEmpty()) {
                             PlayerSession.setSeriesQueue(detail, curEpId, curSeason, curEpNum)
@@ -532,7 +586,7 @@ class PlayerActivity : ComponentActivity() {
                         }
                     }
                 } else if (initType == "live" && liveChannels.isEmpty()) {
-                    val fetched = runCatching { xtreamClient.getLiveStreams() }.getOrDefault(emptyList())
+                    val fetched = runCatching { contentClient.getLiveStreams() }.getOrDefault(emptyList())
                     if (fetched.isNotEmpty()) {
                         val curIdInt = curItemId.toIntOrNull() ?: 0
                         PlayerSession.setLiveQueue(fetched, curIdInt)
@@ -745,7 +799,7 @@ class PlayerActivity : ComponentActivity() {
                         } else if (playbackState == Player.STATE_ENDED) {
                             val nextEp = nextEpisode
                             if (initType == "series" && nextEp != null) {
-                                switchToEpisode(nextEp, curEpIndex + 1)
+                                switchToEpisode(nextEp, curEpIndex + 1, manual = false)
                             } else {
                                 controlsVisible = true
                             }
@@ -1414,7 +1468,8 @@ class PlayerActivity : ComponentActivity() {
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
                                             )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                LiveChannelBadge(ch.originLabel)
                                                 if (chFav) Text("★", color = LumaColors.Gold, fontWeight = FontWeight.Bold)
                                                 if (isCurrent) Text("▶", color = LumaColors.Accent, fontWeight = FontWeight.Bold)
                                             }
@@ -1752,6 +1807,11 @@ class PlayerActivity : ComponentActivity() {
         runCatching { unregisterReceiver(pipReceiver) }
         exoPlayer?.release()
         exoPlayer = null
+        if (isFinishing) {
+            PlayerSession.clearSeriesQueue()
+            PlayerSession.clearLiveQueue()
+            PlayerSession.clearContentClient()
+        }
         super.onDestroy()
     }
 
