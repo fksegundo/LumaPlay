@@ -3,6 +3,8 @@ name: Build LumaPlay Android APK
 on:
   push:
     branches: [ main ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
@@ -20,10 +22,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.9'
+          gradle-version: '9.9.4'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Run Unit Tests & Build Debug APK
+        run: gradle testDebugUnitTest assembleDebug --no-daemon
 
       - name: Upload LumaPlay APK
         uses: actions/upload-artifact@v7
