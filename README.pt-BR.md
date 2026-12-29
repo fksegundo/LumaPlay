@@ -37,6 +37,29 @@ Cliente nativo de mídia para **Android (Smartphones, Tablets, Android TV, Googl
 - Tela inicial *"Quem está assistindo?"* com histórico, favoritos, **Continuar Assistindo** e preferências isoladas por perfil.
 - **Perfil Infantil (Kids):** allowlist curada (editável nos Ajustes) combinada com blocklist de segurança via regex pré-compilada.
 
+
+### Fontes de conteúdo alternativas
+
+Na tela inicial — ou depois em **Ajustes → Editar fontes** — é possível marcar uma, duas ou três fontes independentes:
+
+- **Xtream Codes:** comportamento original do app, incluindo cache de catálogo e downloads offline.
+- **M3U:** lista local escolhida pelo seletor de arquivos do Android ou lista remota por URL. Entradas com URLs HTTP(S) diretas são exibidas como TV ao vivo; itens claramente identificados como filme/vídeo entram em Filmes. Listas M3U não estruturadas não geram temporadas/episódios artificiais.
+- **Add-on Stremio:** um manifesto JSON de filmes/séries e, opcionalmente, um segundo manifesto de TV ao vivo, compatível com FenixFlix / FenixTV. O LumaPlay consome catálogos, metadados e streams do protocolo Stremio, mas somente reproduz mídia direta nativa (`.m3u8`, `.mp4`, `.mkv`, `.webm`, ou MP4 sem extensão quando o servidor confirma o tipo e o conteúdo) sem players incorporados, scripts, extração de páginas ou contorno de restrições.
+
+Quando duas ou três fontes estão marcadas, elas são usadas simultaneamente. Filmes e séries com o mesmo título aparecem como um único cartão somente quando o nome normalizado (sem acentos/diferenças de caixa e pontuação) é idêntico e não ambíguo em cada fonte; títulos diferentes ou duplicados continuam separados. Canais de TV ao vivo das origens são sempre listados separadamente, inclusive quando têm o mesmo nome ou ID, com selos coloridos indicando **Xtream Codes**, **Add-on** ou **M3U**. Favoritos e progresso dessa combinação ficam isolados dos modos individuais. A TV ao vivo é carregada separadamente do catálogo de filmes/séries para evitar que uma fonte lenta bloqueie a outra tela.
+
+Ao tocar em **Assistir**, o app verifica a mídia somente naquele momento. Se houver mais de uma versão válida, um seletor mostra a origem e a qualidade anunciada pelo provedor (por exemplo `1080p`, `720p` ou `4K`); quando o provedor não informa qualidade, o app exibe “Qualidade não informada”, sem estimar pelo tamanho do arquivo. Com apenas uma opção válida, a reprodução começa diretamente. Ao escolher explicitamente uma versão de episódio, o app lembra a origem/qualidade para aquela série e perfil: episódios seguintes — manuais ou automáticos — tentam primeiro essa preferência e usam outra fonte válida como fallback sem abrir o seletor a cada episódio. É possível limpar essa escolha na página da série em **Alterar versão preferida**. Episódios combinam coordenadas de temporada/episódio entre as fontes e preservam versões disponíveis em apenas uma delas; se os identificadores IMDb divergirem, o app usa conservadoramente apenas a fonte principal para evitar misturar séries diferentes.
+
+Limitações importantes:
+
+- Fontes que dependam de players web/embeds, cabeçalhos obrigatórios, BitTorrent/infoHash, YouTube, DRM ou `externalUrl` ficam indisponíveis; o app tenta a próxima alternativa direta anunciada quando existir.
+- Redirecionamentos de MP4 sem extensão para HTTP não são reproduzidos em texto claro; o destino informado pelo provedor só é usado quando a mesma mídia é confirmada por HTTPS.
+- A navegação exibe o catálogo informado pelo add-on. A disponibilidade de mídia é verificada ao tentar reproduzir.
+- Para TV ao vivo via add-on, somente a playlist HLS inicial é validada antes da reprodução; playlists com marcadores explícitos de publicidade (`CUE-OUT`, SCTE35/interstitials conhecidos) são recusadas. Sub-playlists e recarregamentos posteriores de transmissões ao vivo não passam por nova validação. Isso é apenas uma proteção contra embeds e marcadores conhecidos: não há como garantir detecção de anúncios inseridos diretamente no vídeo ou por SSAI.
+- O provedor **Rei** não está incluído nesta iteração porque os canais observados dependem exclusivamente de embeds com PopUnder/configuração de anúncios.
+- Downloads offline continuam exclusivos do Xtream individual; arquivos já baixados nesse modo permanecem disponíveis nele, mas não são reutilizados no modo combinado Xtream + Add-on porque os identificadores de catálogo são próprios.
+- Nenhum provedor, token ou URL de serviço real é embutido no aplicativo.
+
 ### Catálogo, Metadados & Continuar Assistindo
 - **Continuar Assistindo inteligente:** retoma exatamente no episódio e minuto onde parou — ou avança automaticamente para o **próximo episódio** quando o anterior já foi concluído (`>= 90%`).
 - Filtros por categoria, ordenação (*Padrão*, *Recentes*, *Melhor Nota*, *A–Z*), busca global e cache em disco de 30 minutos + cache de imagens Coil (RAM + 120 MB disco).
@@ -58,7 +81,7 @@ Cliente nativo de mídia para **Android (Smartphones, Tablets, Android TV, Googl
 
 ## Estrutura do Projeto
 
-- `app/src/main/java/com/lumaplay/app/data/` — Cliente Xtream com cache em disco, `ProfileStore`, `KidsFilter`, `SkipIntroService` (AniSkip/IntroDB/TMDB/TVMaze/OMDb), `DownloadStore` e `TwitchResolver`.
+- `app/src/main/java/com/lumaplay/app/data/` — Cliente Xtream com cache em disco, fontes M3U/Stremio (`AlternativeClients.kt`), `ProfileStore`, `KidsFilter`, `SkipIntroService` (AniSkip/IntroDB/TMDB/TVMaze/OMDb), `DownloadStore` e `TwitchResolver`.
 - `app/src/main/java/com/lumaplay/app/player/` — `PlayerActivity` (ExoPlayer + Overlay TV/Touch + PiP + Cast + Mini-Lista), `PlayerSession`, `DlnaCaster` e `KickEmbedActivity`.
 - `app/src/main/java/com/lumaplay/app/ui/` — Telas Compose adaptativas (`Screens.kt`) e tema/branding vetorial (`Theme.kt`).
 - `.github/workflows/build-apk.yml` — Build automático de APK debug em cada push na `main`.

@@ -1,6 +1,9 @@
 package com.lumaplay.app.ui
 
 import android.app.Activity
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -9,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -47,7 +52,9 @@ import com.lumaplay.app.data.*
 import com.lumaplay.app.player.KickEmbedActivity
 import com.lumaplay.app.player.PlayerActivity
 import com.lumaplay.app.player.PlayerSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -57,13 +64,16 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
+fun LumaPlayRoot(store: ProfileStore) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val isCompact = LocalConfiguration.current.screenWidthDp < 600
-    val downloadManager = remember { OfflineDownloadManager(ctx) }
+    var source by remember { mutableStateOf(store.source) }
+    var preparedClient by remember { mutableStateOf<Pair<SourceConfig, ContentClient>?>(null) }
+    val defaultClient = remember(source) { source.createClient(ctx) }
+    val client = preparedClient?.takeIf { it.first == source }?.second ?: defaultClient
+    val downloadManager = remember(source.kind) { OfflineDownloadManager(ctx, enabled = source.kind == SourceKind.XTREAM) }
 
-    var account by remember { mutableStateOf(store.account) }
     var appState by remember { mutableStateOf(store.state) }
     var activeProfile by remember { mutableStateOf<UserProfile?>(null) }
     var activeTab by remember { mutableStateOf("ondemand") } // ondemand | live | streaming | downloads | search | settings
@@ -73,6 +83,12 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
     var snackMsg by remember { mutableStateOf<String?>(null) }
     var isOnline by remember { mutableStateOf(OfflineDownloadManager.isOnline(ctx)) }
     var downloadVersion by remember { mutableIntStateOf(0) }
+    var catalogRevision by remember { mutableIntStateOf(0) }
+    var playbackJob by remember { mutableStateOf<Job?>(null) }
+    var editingSources by remember { mutableStateOf(false) }
+    var loadingPlayback by remember { mutableStateOf<String?>(null) }
+    var loadingPlaybackToken by remember { mutableStateOf<Any?>(null) }
+    val sourcePicker = remember { PlaybackSourcePicker() }
     var lastBackPressAt by remember { mutableLongStateOf(0L) }
 
     fun refreshState() {
@@ -82,12 +98,112 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
         }
     }
 
+    suspend fun resolvePlayback(resolve: suspend () -> List<PlaybackOption>): List<PlaybackOption> = try {
+        resolve().filter { it.url.isNotBlank() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    fun cancelPendingPlayback() {
+        playbackJob?.cancel()
+        playbackJob = null
+    }
+
+    fun playResolved(
+        resolve: suspend () -> List<PlaybackOption>,
+        loadingLabel: String,
+        cancelPrior: Boolean = true,
+        onExplicitChoice: (PlaybackOption) -> Unit = {},
+        onReady: (PlaybackOption) -> Unit
+    ) {
+        if (cancelPrior) cancelPendingPlayback()
+        val token = Any()
+        val job = scope.launch {
+            loadingPlaybackToken = token
+            loadingPlayback = loadingLabel
+            try {
+                val options = resolvePlayback(resolve)
+                if (loadingPlaybackToken === token) loadingPlayback = null
+                if (options.isEmpty()) {
+                    snackMsg = "Nenhum vídeo direto compatível foi encontrado."
+                } else {
+                    val picked = sourcePicker.choose(options)
+                    if (picked != null) {
+                        if (options.size > 1) onExplicitChoice(picked)
+                        onReady(picked)
+                    }
+                }
+            } finally {
+                if (loadingPlaybackToken === token) {
+                    loadingPlayback = null
+                    loadingPlaybackToken = null
+                }
+            }
+        }
+        playbackJob = job
+    }
+
+    fun startPlayback(
+        type: String,
+        resolve: suspend () -> List<PlaybackOption>,
+        title: String,
+        subtitle: String,
+        resumeSec: Long = 0L,
+        profileId: String = "",
+        itemId: String = "",
+        poster: String = "",
+        ext: String = "mp4",
+        season: String = "1",
+        epNum: Int = 1,
+        absNum: Int = 0,
+        epId: String = "",
+        epTitle: String = "",
+        imdbId: String = "",
+        beforeStart: () -> Unit = {},
+        cancelPrior: Boolean = true
+    ) {
+        val preference = if (type == "series" && profileId.isNotBlank()) store.dataFor(profileId).episodeVersions[itemId] else null
+        val offlineReady = type == "series" && epId.isNotBlank() && downloadManager.getLocalFileUriIfReady("ep_$epId") != null
+        val effectiveResolve: suspend () -> List<PlaybackOption> = if (preference != null && !offlineReady) {
+            { listOfNotNull(client.preferredEpisodeOption(epId, ext, preference)) }
+        } else resolve
+        val loadingLabel = when (type) {
+            "live" -> "Sintonizando $title..."
+            "series" -> "Buscando fontes de $title${if (epNum > 0) " (T${season}E$epNum)" else ""}..."
+            else -> "Buscando fontes de $title..."
+        }
+        playResolved(effectiveResolve, loadingLabel, cancelPrior, onExplicitChoice = { option ->
+            if (type == "series" && profileId.isNotBlank()) {
+                option.toEpisodeVersionPreference()?.let { pref ->
+                    store.setEpisodeVersion(profileId, itemId, pref)
+                    refreshState()
+                }
+            }
+        }) { option ->
+            beforeStart()
+            val optionInfo = listOf(option.source, option.quality).filter { it.isNotBlank() }.joinToString(" • ")
+            PlayerSession.attachContentClient(source, client)
+            ctx.startActivity(
+                PlayerActivity.createIntent(
+                    context = ctx, type = type, url = option.url, title = title,
+                    subtitle = if (optionInfo.isBlank()) subtitle else "$subtitle • $optionInfo",
+                    resumeSec = resumeSec, profileId = profileId, itemId = itemId, poster = poster,
+                    ext = ext, season = season, epNum = epNum, absNum = absNum, epId = epId,
+                    epTitle = epTitle, imdbId = imdbId
+                )
+            )
+        }
+    }
+
     // Reload ProfileStore whenever returning from PlayerActivity so Continue Watching updates immediately
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 store.reload()
+                if (source != store.source) source = store.source
                 refreshState()
             }
         }
@@ -96,14 +212,22 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
     }
 
     // 1. Account Login Screen (standalone)
-    if (!account.isValid) {
+    if (!source.isValid || editingSources) {
         AccountSetupScreen(
-            initial = account,
-            onConnected = { acc ->
-                store.saveAccount(acc)
-                client.updateAccount(acc)
-                account = acc
-            }
+            initial = source,
+            onConnected = { config, validated ->
+                store.saveSource(config)
+                PlayerSession.clearContentClient()
+                cancelPendingPlayback()
+                preparedClient = config to validated
+                source = config
+                editingSources = false
+                selectedSeries = null
+                selectedVod = null
+                activeTab = "ondemand"
+                catalogRevision++
+            },
+            onCancel = if (source.isValid) ({ editingSources = false }) else null
         )
         return
     }
@@ -133,11 +257,12 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
     }
 
     val prof = activeProfile!!
-    val profData = appState.profileData[prof.id] ?: ProfileData()
+    val profData = remember(appState, prof.id, source) { store.dataFor(prof.id) }
     val inDetail = selectedSeries != null || selectedVod != null
 
     // Hierarchical Back navigation + double-press Back to exit at root
     BackHandler(enabled = true) {
+        cancelPendingPlayback()
         when {
             selectedSeries != null -> selectedSeries = null
             selectedVod != null -> selectedVod = null
@@ -166,11 +291,13 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     isCompact = isCompact,
                     showStreaming = appState.enableLiveStreaming && !prof.isKids,
                     onTab = {
+                        cancelPendingPlayback()
                         selectedSeries = null
                         selectedVod = null
                         activeTab = it
                     },
                     onSwitchProfile = {
+                        cancelPendingPlayback()
                         selectedSeries = null
                         selectedVod = null
                         activeProfile = null
@@ -185,6 +312,7 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     activeTab = activeTab,
                     showStreaming = appState.enableLiveStreaming && !prof.isKids,
                     onTab = {
+                        cancelPendingPlayback()
                         selectedSeries = null
                         selectedVod = null
                         activeTab = it
@@ -212,37 +340,43 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     tmdbKey = appState.tmdbApiKey,
                     omdbKey = appState.omdbApiKey,
                     downloadManager = downloadManager,
+                    downloadsEnabled = source.kind == SourceKind.XTREAM,
+                    preferSeasonEpisodeMetadata = source.kind == SourceKind.ADDON || source.kind == SourceKind.HYBRID,
                     downloadVersion = downloadVersion,
                     onDownloadChanged = { downloadVersion++ },
                     onSnack = { snackMsg = it },
-                    onBack = { selectedSeries = null },
+                    onBack = { cancelPendingPlayback(); selectedSeries = null },
                     onToggleFav = {
                         store.toggleFavSeries(prof.id, selectedSeries!!)
                         refreshState()
                     },
+                    onClearVersion = if (profData.episodeVersions[selectedSeries!!.seriesId.toString()] != null) {
+                        {
+                            store.setEpisodeVersion(prof.id, selectedSeries!!.seriesId.toString(), null)
+                            refreshState()
+                            snackMsg = "Preferência de versão removida"
+                        }
+                    } else null,
                     onPlayEpisode = { detail, ep, resumeSec ->
-                        PlayerSession.setSeriesQueue(detail, ep.id, ep.season, ep.episodeNum)
                         val absTxt = if (ep.absNum > 0) " (Ep. #${ep.absNum})" else ""
                         val localUri = downloadManager.getLocalFileUriIfReady("ep_${ep.id}")
-                        ctx.startActivity(
-                            PlayerActivity.createIntent(
-                                context = ctx,
-                                type = "series",
-                                url = localUri ?: client.episodeUrl(ep.id, ep.ext),
-                                title = detail.series.name,
-                                subtitle = "T${ep.season}E${ep.episodeNum}$absTxt — ${ep.title}" + (if (localUri != null) " • Offline" else ""),
-                                resumeSec = resumeSec,
-                                profileId = prof.id,
-                                itemId = detail.series.seriesId.toString(),
-                                poster = detail.series.cover,
-                                ext = ep.ext,
-                                season = ep.season,
-                                epNum = ep.episodeNum,
-                                absNum = ep.absNum,
-                                epId = ep.id,
-                                epTitle = ep.title,
-                                imdbId = detail.imdbId
-                            )
+                        startPlayback(
+                            type = "series",
+                            resolve = { localUri?.let { listOf(PlaybackOption(it)) } ?: client.episodeOptions(ep.id, ep.ext) },
+                            title = detail.series.name,
+                            subtitle = "T${ep.season}E${ep.episodeNum}$absTxt — ${ep.title}" + (if (localUri != null) " • Offline" else ""),
+                            resumeSec = resumeSec,
+                            profileId = prof.id,
+                            itemId = detail.series.seriesId.toString(),
+                            poster = detail.series.cover,
+                            ext = ep.ext,
+                            season = ep.season,
+                            epNum = ep.episodeNum,
+                            absNum = ep.absNum,
+                            epId = ep.id,
+                            epTitle = ep.title,
+                            imdbId = detail.imdbId,
+                            beforeStart = { PlayerSession.setSeriesQueue(detail, ep.id, ep.season, ep.episodeNum) }
                         )
                     }
                 )
@@ -250,12 +384,13 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     vod = selectedVod!!,
                     profData = profData,
                     isCompact = isCompact,
-                    vodUrl = client.vodUrl(selectedVod!!.streamId, selectedVod!!.containerExtension),
+                    resolveUrl = { client.vodUrl(selectedVod!!.streamId, selectedVod!!.containerExtension) },
+                    downloadsEnabled = source.kind == SourceKind.XTREAM,
                     downloadManager = downloadManager,
                     downloadVersion = downloadVersion,
                     onDownloadChanged = { downloadVersion++ },
                     onSnack = { snackMsg = it },
-                    onBack = { selectedVod = null },
+                    onBack = { cancelPendingPlayback(); selectedVod = null },
                     onToggleFav = {
                         store.toggleFavVod(prof.id, selectedVod!!)
                         refreshState()
@@ -263,19 +398,16 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     onPlay = { resumeSec ->
                         val v = selectedVod!!
                         val localUri = downloadManager.getLocalFileUriIfReady("vod_${v.streamId}")
-                        ctx.startActivity(
-                            PlayerActivity.createIntent(
-                                context = ctx,
-                                type = "vod",
-                                url = localUri ?: client.vodUrl(v.streamId, v.containerExtension),
-                                title = v.name,
-                                subtitle = if (localUri != null) "Filme • Offline" else "Filme VOD",
-                                resumeSec = resumeSec,
-                                profileId = prof.id,
-                                itemId = v.streamId.toString(),
-                                poster = v.streamIcon,
-                                ext = v.containerExtension
-                            )
+                        startPlayback(
+                            type = "vod",
+                            resolve = { localUri?.let { listOf(PlaybackOption(it)) } ?: client.vodOptions(v.streamId, v.containerExtension) },
+                            title = v.name,
+                            subtitle = if (localUri != null) "Filme • Offline" else "Filme VOD",
+                            resumeSec = resumeSec,
+                            profileId = prof.id,
+                            itemId = v.streamId.toString(),
+                            poster = v.streamIcon,
+                            ext = v.containerExtension
                         )
                     }
                 )
@@ -286,50 +418,50 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     isCompact = isCompact,
                     onSubTab = { onDemandSub = it },
                     client = client,
+                    catalogRevision = catalogRevision,
                     onOpenVod = { selectedVod = it },
                     onOpenSeries = { selectedSeries = it },
                     onResumeContinue = { entry ->
                         if (entry.type == "vod") {
                             val localUri = downloadManager.getLocalFileUriIfReady("vod_${entry.id}")
-                            ctx.startActivity(
-                                PlayerActivity.createIntent(
-                                    context = ctx, type = "vod",
-                                    url = localUri ?: client.vodUrl(entry.id.toIntOrNull() ?: 0, entry.ext),
-                                    title = entry.name,
-                                    subtitle = if (localUri != null) "Filme • Offline" else "Filme VOD",
-                                    resumeSec = entry.positionSec, profileId = prof.id,
-                                    itemId = entry.id, poster = entry.poster, ext = entry.ext
-                                )
+                            startPlayback(
+                                type = "vod",
+                                resolve = { localUri?.let { listOf(PlaybackOption(it)) } ?: client.vodOptions(entry.id.toIntOrNull() ?: 0, entry.ext) },
+                                title = entry.name,
+                                subtitle = if (localUri != null) "Filme • Offline" else "Filme VOD",
+                                resumeSec = entry.positionSec,
+                                profileId = prof.id,
+                                itemId = entry.id,
+                                poster = entry.poster,
+                                ext = entry.ext
                             )
                         } else {
                             val isFinished = entry.completed || (entry.durationSec > 10 && entry.positionSec.toDouble() / entry.durationSec.toDouble() >= 0.9)
                             if (!isFinished && entry.episodeId.isNotBlank()) {
-                                PlayerSession.clearSeriesQueue()
                                 val absTxt = if (entry.absNum > 0) " (Ep. #${entry.absNum})" else ""
                                 val localUri = downloadManager.getLocalFileUriIfReady("ep_${entry.episodeId}")
                                 val epTitlePart = if (entry.episodeTitle.isNotBlank()) " — ${entry.episodeTitle}" else ""
-                                ctx.startActivity(
-                                    PlayerActivity.createIntent(
-                                        context = ctx,
-                                        type = "series",
-                                        url = localUri ?: client.episodeUrl(entry.episodeId, entry.ext),
-                                        title = entry.name,
-                                        subtitle = "T${entry.season}E${entry.episodeNum}$absTxt$epTitlePart" + (if (localUri != null) " • Offline" else ""),
-                                        resumeSec = entry.positionSec,
-                                        profileId = prof.id,
-                                        itemId = entry.id,
-                                        poster = entry.poster,
-                                        ext = entry.ext,
-                                        season = entry.season,
-                                        epNum = entry.episodeNum,
-                                        absNum = entry.absNum,
-                                        epId = entry.episodeId,
-                                        epTitle = entry.episodeTitle
-                                    )
+                                startPlayback(
+                                    type = "series",
+                                    resolve = { localUri?.let { listOf(PlaybackOption(it)) } ?: client.episodeOptions(entry.episodeId, entry.ext) },
+                                    title = entry.name,
+                                    subtitle = "T${entry.season}E${entry.episodeNum}$absTxt$epTitlePart" + (if (localUri != null) " • Offline" else ""),
+                                    resumeSec = entry.positionSec,
+                                    profileId = prof.id,
+                                    itemId = entry.id,
+                                    poster = entry.poster,
+                                    ext = entry.ext,
+                                    season = entry.season,
+                                    epNum = entry.episodeNum,
+                                    absNum = entry.absNum,
+                                    epId = entry.episodeId,
+                                    epTitle = entry.episodeTitle,
+                                    beforeStart = { PlayerSession.clearSeriesQueue() }
                                 )
                             } else {
                                 val seriesItem = SeriesItem(entry.id.toIntOrNull() ?: 0, entry.name, entry.poster)
-                                scope.launch {
+                                cancelPendingPlayback()
+                                playbackJob = scope.launch {
                                     snackMsg = "Carregando próximo episódio..."
                                     val detail = runCatching { client.getSeriesDetail(seriesItem) }.getOrNull()
                                     val allEps = detail?.allEpisodes.orEmpty()
@@ -339,28 +471,26 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                                     }
                                     val nextEp = if (curIdx >= 0 && curIdx + 1 < allEps.size) allEps[curIdx + 1] else null
                                     if (detail != null && nextEp != null) {
-                                        PlayerSession.setSeriesQueue(detail, nextEp.id, nextEp.season, nextEp.episodeNum)
                                         val absTxt = if (nextEp.absNum > 0) " (Ep. #${nextEp.absNum})" else ""
                                         val localUri = downloadManager.getLocalFileUriIfReady("ep_${nextEp.id}")
-                                        ctx.startActivity(
-                                            PlayerActivity.createIntent(
-                                                context = ctx,
-                                                type = "series",
-                                                url = localUri ?: client.episodeUrl(nextEp.id, nextEp.ext),
-                                                title = detail.series.name,
-                                                subtitle = "T${nextEp.season}E${nextEp.episodeNum}$absTxt — ${nextEp.title}" + (if (localUri != null) " • Offline" else ""),
-                                                resumeSec = 0L,
-                                                profileId = prof.id,
-                                                itemId = detail.series.seriesId.toString(),
-                                                poster = detail.series.cover,
-                                                ext = nextEp.ext,
-                                                season = nextEp.season,
-                                                epNum = nextEp.episodeNum,
-                                                absNum = nextEp.absNum,
-                                                epId = nextEp.id,
-                                                epTitle = nextEp.title,
-                                                imdbId = detail.imdbId
-                                            )
+                                        startPlayback(
+                                            type = "series",
+                                            resolve = { localUri?.let { listOf(PlaybackOption(it)) } ?: client.episodeOptions(nextEp.id, nextEp.ext) },
+                                            title = detail.series.name,
+                                            subtitle = "T${nextEp.season}E${nextEp.episodeNum}$absTxt — ${nextEp.title}" + (if (localUri != null) " • Offline" else ""),
+                                            resumeSec = 0L,
+                                            profileId = prof.id,
+                                            itemId = detail.series.seriesId.toString(),
+                                            poster = detail.series.cover,
+                                            ext = nextEp.ext,
+                                            season = nextEp.season,
+                                            epNum = nextEp.episodeNum,
+                                            absNum = nextEp.absNum,
+                                            epId = nextEp.id,
+                                            epTitle = nextEp.title,
+                                            imdbId = detail.imdbId,
+                                            beforeStart = { PlayerSession.setSeriesQueue(detail, nextEp.id, nextEp.season, nextEp.episodeNum) },
+                                            cancelPrior = false
                                         )
                                     } else {
                                         selectedSeries = seriesItem
@@ -379,21 +509,22 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     profile = prof,
                     profData = profData,
                     client = client,
+                    catalogRevision = catalogRevision,
                     onToggleFav = { ch ->
                         val added = store.toggleFavChannel(prof.id, ch)
                         refreshState()
                         snackMsg = if (added) "Adicionado aos Favoritos" else "Removido dos Favoritos"
                     },
                     onPlayChannel = { ch, queue ->
-                        PlayerSession.setLiveQueue(queue, ch.streamId)
-                        ctx.startActivity(
-                            PlayerActivity.createIntent(
-                                context = ctx, type = "live",
-                                url = client.liveUrl(ch.streamId),
-                                title = ch.name, subtitle = "TV ao Vivo",
-                                profileId = prof.id, itemId = ch.streamId.toString(),
-                                poster = ch.streamIcon
-                            )
+                        startPlayback(
+                            type = "live",
+                            resolve = { listOfNotNull(client.liveUrl(ch.streamId)?.let { PlaybackOption(it) }) },
+                            title = ch.name,
+                            subtitle = "TV ao Vivo" + ch.originLabel.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty(),
+                            profileId = prof.id,
+                            itemId = ch.streamId.toString(),
+                            poster = ch.streamIcon,
+                            beforeStart = { PlayerSession.setLiveQueue(queue, ch.streamId) }
                         )
                     }
                 )
@@ -468,23 +599,24 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                     profile = prof,
                     isCompact = isCompact,
                     client = client,
+                    catalogRevision = catalogRevision,
                     onPlayChannel = { ch ->
-                        PlayerSession.setLiveQueue(listOf(ch), ch.streamId)
-                        ctx.startActivity(
-                            PlayerActivity.createIntent(
-                                context = ctx, type = "live",
-                                url = client.liveUrl(ch.streamId),
-                                title = ch.name, subtitle = "TV ao Vivo",
-                                profileId = prof.id, itemId = ch.streamId.toString(),
-                                poster = ch.streamIcon
-                            )
+                        startPlayback(
+                            type = "live",
+                            resolve = { listOfNotNull(client.liveUrl(ch.streamId)?.let { PlaybackOption(it) }) },
+                            title = ch.name,
+                            subtitle = "TV ao Vivo" + ch.originLabel.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty(),
+                            profileId = prof.id,
+                            itemId = ch.streamId.toString(),
+                            poster = ch.streamIcon,
+                            beforeStart = { PlayerSession.setLiveQueue(listOf(ch), ch.streamId) }
                         )
                     },
                     onOpenVod = { selectedVod = it },
                     onOpenSeries = { selectedSeries = it }
                 )
                 activeTab == "settings" -> SettingsScreen(
-                    account = account,
+                    source = source,
                     appState = appState,
                     onBufferMode = { store.setBufferMode(it); refreshState(); snackMsg = "Buffer salvo" },
                     onAspectMode = { store.setAspectMode(it); refreshState(); snackMsg = "Proporção salva" },
@@ -499,14 +631,39 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                         snackMsg = "Chaves de metadados salvas!"
                     },
                     onUpdateKidsList = { pid, list -> store.updateKidsAllowlist(pid, list); refreshState(); snackMsg = "Allowlist atualizada" },
-                    onRefreshCatalog = { client.clearCache(); snackMsg = "Cache limpo — catálogo será recarregado" },
+                    onRefreshCatalog = { client.clearCache(); catalogRevision++; snackMsg = "Cache limpo — catálogo será recarregado" },
+                    onEditSources = { editingSources = true },
                     onLogoutAccount = {
+                        cancelPendingPlayback()
                         client.clearCache()
-                        store.saveAccount(XtreamAccount())
-                        account = XtreamAccount()
-                        activeProfile = null
+                        val saved = runCatching { store.saveSource(SourceConfig()) }.isSuccess
+                        if (saved) {
+                            PlayerSession.clearContentClient()
+                            preparedClient = null
+                            source = SourceConfig()
+                            activeProfile = null
+                        } else {
+                            snackMsg = "Não foi possível salvar a alteração da fonte."
+                        }
                     }
                 )
+            }
+
+            loadingPlayback?.let { msg ->
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 18.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xEE0F172A))
+                        .border(1.dp, LumaColors.Accent, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = LumaColors.Accent)
+                    Text(msg, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
             }
 
             // Floating sleek toast pill
@@ -518,7 +675,7 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 18.dp)
+                        .padding(bottom = if (loadingPlayback == null) 18.dp else 66.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color(0xEE0F172A))
                         .border(1.dp, LumaColors.Accent, RoundedCornerShape(999.dp))
@@ -529,6 +686,8 @@ fun LumaPlayRoot(store: ProfileStore, client: XtreamClient) {
             }
         }
     }
+
+    PlaybackSourceDialog(sourcePicker)
 }
 
 @Composable
@@ -723,24 +882,58 @@ private fun MobileBottomBar(profile: UserProfile, activeTab: String, showStreami
 }
 
 @Composable
-private fun AccountSetupScreen(initial: XtreamAccount, onConnected: (XtreamAccount) -> Unit) {
+private fun AccountSetupScreen(initial: SourceConfig, onConnected: (SourceConfig, ContentClient) -> Unit, onCancel: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
-    var server by remember { mutableStateOf(initial.server) }
-    var user by remember { mutableStateOf(initial.username) }
-    var pass by remember { mutableStateOf(initial.password) }
+    val ctx = LocalContext.current
+    var selectedKinds by remember { mutableStateOf(initial.selectedKinds) }
+    var server by remember { mutableStateOf(initial.xtream.server) }
+    var user by remember { mutableStateOf(initial.xtream.username) }
+    var pass by remember { mutableStateOf(initial.xtream.password) }
+    var m3uLink by remember { mutableStateOf(if (initial.m3u.startsWith("content://")) "" else initial.m3u) }
+    var selectedFileUri by remember { mutableStateOf(if (initial.m3u.startsWith("content://")) initial.m3u else "") }
+    var selectedFileName by remember { mutableStateOf(if (initial.m3u.startsWith("content://")) "Arquivo selecionado" else "") }
+    var manifest by remember { mutableStateOf(initial.manifest) }
+    var liveManifest by remember { mutableStateOf(initial.liveManifest) }
     var loading by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
+
+    fun toggleSource(kind: SourceKind) {
+        selectedKinds = if (kind in selectedKinds) selectedKinds - kind else selectedKinds + kind
+        err = null
+    }
+
+    if (onCancel != null && !loading) BackHandler { onCancel() }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                selectedFileUri = uri.toString()
+                selectedFileName = runCatching {
+                    ctx.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+                    }
+                }.getOrNull() ?: "Arquivo selecionado"
+                m3uLink = ""
+                err = null
+            } catch (_: Exception) {
+                err = "Não foi possível manter acesso ao arquivo selecionado."
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(Color(0xFF10192E), LumaColors.Bg)))
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 440.dp)
+                .widthIn(max = 460.dp)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
                 .background(LumaColors.Surface)
@@ -750,11 +943,42 @@ private fun AccountSetupScreen(initial: XtreamAccount, onConnected: (XtreamAccou
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             LumaWordmark(iconSize = 42.dp, textSizeSp = 26)
-            Text("Conecte sua conta Xtream Codes", color = LumaColors.Muted, fontSize = 14.sp)
+            Text("Selecione uma ou mais fontes de conteúdo", color = LumaColors.Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FilterChip(enabled = !loading, selected = SourceKind.XTREAM in selectedKinds, onClick = { toggleSource(SourceKind.XTREAM) }, label = { Text("Xtream Codes") }, modifier = Modifier.weight(1f))
+                FilterChip(enabled = !loading, selected = SourceKind.M3U in selectedKinds, onClick = { toggleSource(SourceKind.M3U) }, label = { Text("M3U") }, modifier = Modifier.weight(1f))
+                FilterChip(enabled = !loading, selected = SourceKind.ADDON in selectedKinds, onClick = { toggleSource(SourceKind.ADDON) }, label = { Text("Add-on") }, modifier = Modifier.weight(1f))
+            }
 
-            OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("URL do Servidor (http://...:8080)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Usuário") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Senha") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+            if (SourceKind.XTREAM in selectedKinds) {
+                if (selectedKinds.size > 1) Text("Xtream Codes", color = LumaColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(enabled = !loading, value = server, onValueChange = { server = it; err = null }, label = { Text("URL do Servidor (http://...:8080)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(enabled = !loading, value = user, onValueChange = { user = it; err = null }, label = { Text("Usuário") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(enabled = !loading, value = pass, onValueChange = { pass = it; err = null }, label = { Text("Senha") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+            }
+            if (SourceKind.M3U in selectedKinds) {
+                if (selectedKinds.size > 1) Text("M3U", color = LumaColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    enabled = !loading,
+                    value = m3uLink,
+                    onValueChange = { m3uLink = it; if (it.isNotBlank()) { selectedFileUri = ""; selectedFileName = "" }; err = null },
+                    label = { Text("Link da lista M3U") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("ou", color = LumaColors.Muted, fontSize = 12.sp)
+                OutlinedButton(enabled = !loading, onClick = { picker.launch(arrayOf("audio/x-mpegurl", "application/x-mpegURL", "application/vnd.apple.mpegurl", "*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (selectedFileUri.isBlank()) "Selecionar arquivo M3U" else selectedFileName)
+                }
+            }
+            if (SourceKind.ADDON in selectedKinds) {
+                if (selectedKinds.size > 1) Text("Add-on", color = LumaColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(enabled = !loading, value = manifest, onValueChange = { manifest = it; err = null }, label = { Text("Manifesto de filmes e séries") }, placeholder = { Text("Manifesto JSON Stremio. Somente mídia direta, sem players incorporados.") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(enabled = !loading, value = liveManifest, onValueChange = { liveManifest = it; err = null }, label = { Text("Manifesto de TV ao vivo (opcional)") }, placeholder = { Text("Manifesto JSON Stremio. Somente mídia direta, sem players incorporados.") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                Text("Preencha pelo menos um manifesto. Players incorporados não são suportados.", color = LumaColors.Muted, fontSize = 12.sp)
+                Text("Compatível com FenixFlix / FenixTV", color = LumaColors.Muted, fontSize = 12.sp)
+            }
 
             err?.let { Text(it, color = LumaColors.Danger, fontSize = 13.sp) }
 
@@ -762,20 +986,65 @@ private fun AccountSetupScreen(initial: XtreamAccount, onConnected: (XtreamAccou
                 enabled = !loading,
                 shape = RoundedCornerShape(12.dp),
                 onClick = {
-                    val acc = XtreamAccount(server.trim(), user.trim(), pass.trim())
-                    if (!acc.isValid) { err = "Preencha todos os campos."; return@Button }
+                    val xtream = if (SourceKind.XTREAM in selectedKinds) XtreamAccount(server.trim(), user.trim(), pass.trim()) else XtreamAccount()
+                    val m3u = if (SourceKind.M3U in selectedKinds) selectedFileUri.ifBlank { m3uLink.trim() } else ""
+                    val vodManifest = if (SourceKind.ADDON in selectedKinds) manifest.trim() else ""
+                    val tvManifest = if (SourceKind.ADDON in selectedKinds) liveManifest.trim() else ""
+                    val validationError = when {
+                        selectedKinds.isEmpty() -> "Selecione pelo menos uma fonte."
+                        SourceKind.XTREAM in selectedKinds && !xtream.isValid -> "Preencha todos os campos do Xtream Codes."
+                        SourceKind.M3U in selectedKinds && m3u.isBlank() -> "Informe um link ou selecione um arquivo M3U."
+                        SourceKind.ADDON in selectedKinds && vodManifest.isBlank() && tvManifest.isBlank() -> "Informe pelo menos um manifesto do Add-on."
+                        else -> null
+                    }
+                    if (validationError != null) {
+                        err = validationError
+                        return@Button
+                    }
+                    val config = SourceConfig(
+                        kind = selectedKinds.singleOrNull() ?: SourceKind.HYBRID,
+                        xtream = xtream,
+                        m3u = m3u,
+                        manifest = vodManifest,
+                        liveManifest = tvManifest
+                    )
                     loading = true; err = null
                     scope.launch {
-                        val ok = runCatching { XtreamClient(acc).authenticate() }.getOrElse {
-                            err = "Erro: ${it.message}"; false
+                        val result = runCatching {
+                            val testClient = config.createClient(ctx)
+                            if (testClient.authenticate()) testClient else null
                         }
                         loading = false
-                        if (ok) onConnected(acc) else if (err == null) err = "Usuário ou senha inválidos."
+                        result.fold(
+                            onSuccess = { validated ->
+                                if (validated != null) {
+                                    try {
+                                        onConnected(config, validated)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        err = "Não foi possível salvar a fonte validada."
+                                    }
+                                } else err = "Não foi possível validar a fonte informada."
+                            },
+                            onFailure = { throwable ->
+                                err = when {
+                                    throwable is com.lumaplay.app.data.SanitizedHttpException && throwable.status == 403 -> "O servidor recusou a conexão (HTTP 403)."
+                                    throwable is com.lumaplay.app.data.SanitizedHttpException -> "O servidor respondeu HTTP ${throwable.status}."
+                                    else -> "Não foi possível conectar à fonte informada."
+                                }
+                            }
+                        )
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(50.dp)
             ) {
                 Text(if (loading) "Conectando..." else "Entrar", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+            if (onCancel != null) {
+                OutlinedButton(enabled = !loading, onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                    Text("Cancelar")
+                }
             }
         }
     }
@@ -968,6 +1237,16 @@ private fun ProfileSelectorScreen(
     }
 }
 
+@Composable
+private fun ScreenLoading(label: String) {
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.dp, color = LumaColors.Accent)
+            Text(label, color = LumaColors.Muted, textAlign = TextAlign.Center, fontSize = 14.sp)
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun OnDemandScreen(
@@ -976,7 +1255,8 @@ private fun OnDemandScreen(
     subTab: String,
     isCompact: Boolean,
     onSubTab: (String) -> Unit,
-    client: XtreamClient,
+    client: ContentClient,
+    catalogRevision: Int,
     onOpenVod: (VodItem) -> Unit,
     onOpenSeries: (SeriesItem) -> Unit,
     onResumeContinue: (ContinueEntry) -> Unit,
@@ -992,7 +1272,7 @@ private fun OnDemandScreen(
     var loading by remember { mutableStateOf(true) }
     var removeTarget by remember { mutableStateOf<ContinueEntry?>(null) }
 
-    LaunchedEffect(profile.id) {
+    LaunchedEffect(profile.id, catalogRevision) {
         loading = true
         val (fVods, fSer, fVC, fSC) = coroutineScope {
             val dV = async { runCatching { client.getVodStreams() }.getOrDefault(emptyList()) }
@@ -1041,7 +1321,7 @@ private fun OnDemandScreen(
     }
 
     if (loading) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = LumaColors.Accent) }
+        ScreenLoading("Carregando catálogo de filmes e séries...")
         return
     }
 
@@ -1152,6 +1432,7 @@ private fun OnDemandScreen(
                         CinematicPosterCard(s.name, s.cover, s.rating, isCompact) { onOpenSeries(s) }
                     }
                 }
+
             }
         }
         return
@@ -1160,7 +1441,6 @@ private fun OnDemandScreen(
     val showVod = true
     val showSer = true
     val cont = profData.continueWatching
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(22.dp),
@@ -1300,6 +1580,7 @@ private fun OnDemandScreen(
                 }
             }
         }
+
     }
 }
 
@@ -1393,17 +1674,17 @@ private fun CinematicPosterCard(title: String, imageUrl: String, rating: String,
 private fun LiveTvScreen(
     profile: UserProfile,
     profData: ProfileData,
-    client: XtreamClient,
+    client: ContentClient,
+    catalogRevision: Int,
     onToggleFav: (LiveChannel) -> Unit,
     onPlayChannel: (LiveChannel, List<LiveChannel>) -> Unit
 ) {
     var channels by remember { mutableStateOf<List<LiveChannel>>(emptyList()) }
     var categories by remember { mutableStateOf<List<XtreamCategory>>(emptyList()) }
     var selectedCat by remember { mutableStateOf(if (profData.favChannels.isNotEmpty()) "FAV" else "ALL") }
-    var filterQuery by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(profile.id) {
+    LaunchedEffect(profile.id, catalogRevision) {
         loading = true
         val (fCh, fCats) = coroutineScope {
             val dCh = async { runCatching { client.getLiveStreams() }.getOrDefault(emptyList()) }
@@ -1425,18 +1706,16 @@ private fun LiveTvScreen(
     }
 
     if (loading) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = LumaColors.Accent) }
+        ScreenLoading("Carregando canais de TV ao vivo...")
         return
     }
 
     val favsAllowed = profData.favChannels.filter { KidsFilter.isAllowedChannel(it.name, profile) }
-    val baseList = when (selectedCat) {
+    val shown = when (selectedCat) {
         "FAV" -> favsAllowed
         "ALL" -> channels
         else -> channels.filter { it.categoryId == selectedCat }
     }
-    val q = filterQuery.trim().lowercase()
-    val shown = if (q.isBlank()) baseList else baseList.filter { it.name.lowercase().contains(q) }
 
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         // Horizontal Live TV Categories bar
@@ -1467,17 +1746,6 @@ private fun LiveTvScreen(
             }
         }
 
-        // Inline channel search filter
-        OutlinedTextField(
-            value = filterQuery,
-            onValueChange = { filterQuery = it },
-            placeholder = { Text("Filtrar canal nesta categoria...") },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        )
-
         LazyColumn(
             modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1497,7 +1765,10 @@ private fun LiveTvScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     AsyncImage(model = ch.streamIcon, contentDescription = ch.name, contentScale = ContentScale.Fit, modifier = Modifier.size(54.dp, 38.dp))
-                    Text(ch.name, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                        Text(ch.name, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        LiveChannelBadge(ch.originLabel)
+                    }
                     IconButton(onClick = { onToggleFav(ch) }) {
                         Icon(
                             if (isFav) Icons.Rounded.Star else Icons.Rounded.StarBorder,
@@ -1516,7 +1787,8 @@ private fun VodDetailScreen(
     vod: VodItem,
     profData: ProfileData,
     isCompact: Boolean,
-    vodUrl: String,
+    resolveUrl: suspend () -> String?,
+    downloadsEnabled: Boolean,
     downloadManager: OfflineDownloadManager,
     downloadVersion: Int,
     onDownloadChanged: () -> Unit,
@@ -1525,6 +1797,7 @@ private fun VodDetailScreen(
     onToggleFav: () -> Unit,
     onPlay: (Long) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     val prog = profData.continueWatching.find { it.entryId == "vod:${vod.streamId}" }
     val isFav = profData.favVods.any { it.streamId == vod.streamId }
     val dlKey = "vod_${vod.streamId}"
@@ -1539,23 +1812,30 @@ private fun VodDetailScreen(
     }
 
     fun triggerVodDownload() {
-        val created = downloadManager.startDownload(
-            key = dlKey,
-            type = "vod",
-            url = vodUrl,
-            itemId = vod.streamId.toString(),
-            title = vod.name,
-            subtitle = "Filme",
-            poster = vod.streamIcon,
-            ext = vod.containerExtension
-        )
-        if (created != null) {
-            dlItem = created
-            dlProgress = downloadManager.getProgress(created)
-            onDownloadChanged()
-            onSnack("Baixando ${vod.name} em segundo plano...")
-        } else {
-            onSnack("Não foi possível iniciar o download")
+        scope.launch {
+            val url = resolveUrl()
+            if (url == null) {
+                onSnack("Nenhum vídeo direto compatível foi encontrado.")
+                return@launch
+            }
+            val created = downloadManager.startDownload(
+                key = dlKey,
+                type = "vod",
+                url = url,
+                itemId = vod.streamId.toString(),
+                title = vod.name,
+                subtitle = "Filme",
+                poster = vod.streamIcon,
+                ext = vod.containerExtension
+            )
+            if (created != null) {
+                dlItem = created
+                dlProgress = downloadManager.getProgress(created)
+                onDownloadChanged()
+                onSnack("Baixando ${vod.name} em segundo plano...")
+            } else {
+                onSnack("Não foi possível iniciar o download")
+            }
         }
     }
 
@@ -1598,7 +1878,7 @@ private fun VodDetailScreen(
                     OutlinedButton(onClick = onToggleFav, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(46.dp)) {
                         Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista")
                     }
-                    when (dlProgress?.state) {
+                    if (downloadsEnabled) when (dlProgress?.state) {
                         "completed" -> OutlinedButton(
                             onClick = { removeVodDownload() },
                             shape = RoundedCornerShape(12.dp),
@@ -1632,7 +1912,7 @@ private fun VodDetailScreen(
                             if (prog != null) Button(onClick = { onPlay(prog.positionSec) }) { Text("▶ Continuar") }
                             Button(onClick = { onPlay(0L) }) { Text(if (prog != null) "Do Início" else "▶ Assistir") }
                             OutlinedButton(onClick = onToggleFav) { Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista") }
-                            when (dlProgress?.state) {
+                            if (downloadsEnabled) when (dlProgress?.state) {
                                 "completed" -> OutlinedButton(onClick = { removeVodDownload() }) { Text("✓ Baixado", color = Color(0xFF86EFAC)) }
                                 "running", "pending" -> OutlinedButton(onClick = { removeVodDownload() }) { Text("⬇ ${dlProgress?.progressPct ?: 0}%", color = LumaColors.Accent) }
                                 else -> OutlinedButton(onClick = { triggerVodDownload() }) { Text("⬇ Baixar") }
@@ -1650,25 +1930,40 @@ private fun SeriesDetailScreen(
     series: SeriesItem,
     profData: ProfileData,
     isCompact: Boolean,
-    client: XtreamClient,
+    client: ContentClient,
     tmdbKey: String,
     omdbKey: String,
     downloadManager: OfflineDownloadManager,
+    downloadsEnabled: Boolean,
+    preferSeasonEpisodeMetadata: Boolean,
     downloadVersion: Int,
     onDownloadChanged: () -> Unit,
     onSnack: (String) -> Unit,
     onBack: () -> Unit,
     onToggleFav: () -> Unit,
+    onClearVersion: (() -> Unit)?,
     onPlayEpisode: (SeriesDetail, EpisodeItem, Long) -> Unit
 ) {
     var detail by remember { mutableStateOf<SeriesDetail?>(null) }
+    var detailLoaded by remember(series.seriesId, client) { mutableStateOf(false) }
+    var detailAttempt by remember(series.seriesId, client) { mutableIntStateOf(0) }
     var activeSeason by remember { mutableStateOf("1") }
-    var seasonMeta by remember { mutableStateOf<SeasonMetadata?>(null) }
+    var seasonMeta by remember(series.seriesId, activeSeason) { mutableStateOf<SeasonMetadata?>(null) }
+    val detailScope = rememberCoroutineScope()
     val isFav = profData.favSeries.any { it.seriesId == series.seriesId }
 
-    LaunchedEffect(series.seriesId) {
-        val d = runCatching { client.getSeriesDetail(series) }.getOrNull()
+    LaunchedEffect(series.seriesId, client, detailAttempt) {
+        detailLoaded = false
+        detail = null
+        val d = try {
+            client.getSeriesDetail(series)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
         detail = d
+        detailLoaded = true
         if (d != null && d.seasons.isNotEmpty()) {
             val lastWatchedSeason = profData.continueWatching
                 .find { it.entryId == "series:${series.seriesId}" }
@@ -1698,8 +1993,20 @@ private fun SeriesDetailScreen(
     }
 
     val d = detail
-    if (d == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = LumaColors.Accent) }
+    if (d == null || (detailLoaded && d.allEpisodes.isEmpty())) {
+        if (!detailLoaded) {
+            ScreenLoading("Carregando informações de ${series.name}...")
+        } else {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Não foi possível carregar os episódios de ${series.name}.", color = LumaColors.Muted, textAlign = TextAlign.Center)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = onBack) { Text("Voltar") }
+                        Button(onClick = { detailAttempt++ }) { Text("Tentar novamente") }
+                    }
+                }
+            }
+        }
         return
     }
 
@@ -1738,6 +2045,13 @@ private fun SeriesDetailScreen(
                         if (effectivePlot.isNotBlank()) Text(effectivePlot, color = LumaColors.Muted, fontSize = 14.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                         OutlinedButton(onClick = onToggleFav) { Text(if (isFav) "★ Na Minha Lista" else "+ Minha Lista") }
                     }
+                }
+            }
+        }
+        onClearVersion?.let { clearVersion ->
+            item {
+                TextButton(onClick = clearVersion) {
+                    Text("Alterar versão preferida", color = LumaColors.Accent)
                 }
             }
         }
@@ -1790,7 +2104,7 @@ private fun SeriesDetailScreen(
                             )
                         }
                         Text(
-                            text = "Temporada $sKey",
+                            text = if (sKey == "0") "Especiais" else "Temporada $sKey",
                             color = textColor,
                             fontWeight = if (isSelected || isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
                             fontSize = 15.sp
@@ -1804,7 +2118,11 @@ private fun SeriesDetailScreen(
             val epKey = "ep_${ep.id}"
             val epDl = remember(epKey, downloadVersion) { downloadManager.findByKey(epKey) }
             val epDlState = remember(epKey, downloadVersion, epDl) { epDl?.let { downloadManager.getProgress(it).state } }
-            val epMeta = seasonMeta?.episodesByAbs?.get(ep.absNum) ?: seasonMeta?.episodes?.get(ep.episodeNum)
+            val epMeta = if (preferSeasonEpisodeMetadata) {
+                seasonMeta?.episodes?.get(ep.episodeNum)
+            } else {
+                seasonMeta?.episodesByAbs?.get(ep.absNum) ?: seasonMeta?.episodes?.get(ep.episodeNum)
+            }
             val displayTitle = remember(ep.title, epMeta?.title) {
                 val cur = ep.title.trim()
                 val needsMeta = cur.isBlank() || cur.endsWith("-") || Regex("^Episódio\\s+\\d+$", RegexOption.IGNORE_CASE).matches(cur) ||
@@ -1828,7 +2146,7 @@ private fun SeriesDetailScreen(
             ) {
                 Column(Modifier.width(72.dp)) {
                     Text("T${ep.season}E${ep.episodeNum}", color = LumaColors.Accent, fontWeight = FontWeight.ExtraBold)
-                    Text("Ep. #${ep.absNum}", color = LumaColors.Muted, fontSize = 11.sp)
+                    if (ep.absNum > 0) Text("Ep. #${ep.absNum}", color = LumaColors.Muted, fontSize = 11.sp)
                 }
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1849,7 +2167,7 @@ private fun SeriesDetailScreen(
                     if (displayPlot.isNotBlank()) Text(displayPlot, color = LumaColors.Muted, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     if (prog?.completed == true) Text("Assistido", color = Color(0xFF86EFAC), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
-                IconButton(
+                if (downloadsEnabled) IconButton(
                     onClick = {
                         when (epDlState) {
                             "completed", "running", "pending" -> {
@@ -1857,12 +2175,17 @@ private fun SeriesDetailScreen(
                                 onDownloadChanged()
                                 onSnack("Download de T${ep.season}E${ep.episodeNum} removido")
                             }
-                            else -> {
+                            else -> detailScope.launch {
+                                val url = try { client.episodeUrl(ep.id, ep.ext) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                                if (url == null) {
+                                    onSnack("Nenhum vídeo direto compatível foi encontrado.")
+                                    return@launch
+                                }
                                 val absTxt = if (ep.absNum > 0) " • Ep. #${ep.absNum}" else ""
                                 val created = downloadManager.startDownload(
                                     key = epKey,
                                     type = "series",
-                                    url = client.episodeUrl(ep.id, ep.ext),
+                                    url = url,
                                     itemId = d.series.seriesId.toString(),
                                     title = d.series.name,
                                     subtitle = "T${ep.season}E${ep.episodeNum}$absTxt — ${ep.title}",
@@ -1945,7 +2268,8 @@ private fun LiveStreamingScreen(
 private fun SearchScreen(
     profile: UserProfile,
     isCompact: Boolean,
-    client: XtreamClient,
+    client: ContentClient,
+    catalogRevision: Int,
     onPlayChannel: (LiveChannel) -> Unit,
     onOpenVod: (VodItem) -> Unit,
     onOpenSeries: (SeriesItem) -> Unit
@@ -1955,15 +2279,30 @@ private fun SearchScreen(
     var vodHits by remember { mutableStateOf<List<VodItem>>(emptyList()) }
     var serHits by remember { mutableStateOf<List<SeriesItem>>(emptyList()) }
 
-    LaunchedEffect(query, profile.id) {
+    LaunchedEffect(query, profile.id, catalogRevision, client) {
         val q = query.trim().lowercase()
-        if (q.length < 2) { liveHits = emptyList(); vodHits = emptyList(); serHits = emptyList(); return@LaunchedEffect }
-        liveHits = runCatching { client.getLiveStreams() }.getOrDefault(emptyList()).filter { KidsFilter.isAllowedChannel(it.name, profile) && it.name.lowercase().contains(q) }.take(15)
-        vodHits = runCatching { client.getVodStreams() }.getOrDefault(emptyList()).filter { KidsFilter.isAllowedTitle(it.name, profile) && it.name.lowercase().contains(q) }.take(15)
-        serHits = runCatching { client.getSeriesList() }.getOrDefault(emptyList()).filter { KidsFilter.isAllowedTitle(it.name, profile) && it.name.lowercase().contains(q) }.take(15)
+        if (q.length < 2) {
+            liveHits = emptyList(); vodHits = emptyList(); serHits = emptyList()
+            return@LaunchedEffect
+        }
+        coroutineScope {
+            launch {
+                liveHits = try { client.getLiveStreams() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                    .filter { KidsFilter.isAllowedChannel(it.name, profile) && it.name.lowercase().contains(q) }.take(15)
+            }
+            launch {
+                vodHits = try { client.getVodStreams() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                    .filter { KidsFilter.isAllowedTitle(it.name, profile) && it.name.lowercase().contains(q) }.take(15)
+            }
+            launch {
+                serHits = try { client.getSeriesList() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                    .filter { KidsFilter.isAllowedTitle(it.name, profile) && it.name.lowercase().contains(q) }.take(15)
+            }
+        }
     }
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+
+   LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Buscar canais, filmes ou séries...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
@@ -1989,7 +2328,8 @@ private fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     AsyncImage(model = ch.streamIcon, contentDescription = ch.name, modifier = Modifier.size(44.dp, 30.dp))
-                    Text(ch.name, color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(ch.name, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    LiveChannelBadge(ch.originLabel)
                 }
             }
         }
@@ -1998,7 +2338,7 @@ private fun SearchScreen(
 
 @Composable
 private fun SettingsScreen(
-    account: XtreamAccount,
+    source: SourceConfig,
     appState: AppState,
     onBufferMode: (String) -> Unit,
     onAspectMode: (String) -> Unit,
@@ -2006,6 +2346,7 @@ private fun SettingsScreen(
     onSaveMetadataKeys: (String, String) -> Unit,
     onUpdateKidsList: (String, List<String>) -> Unit,
     onRefreshCatalog: () -> Unit,
+    onEditSources: () -> Unit,
     onLogoutAccount: () -> Unit
 ) {
     val kidsProfiles = appState.profiles.filter { it.isKids }
@@ -2098,10 +2439,34 @@ private fun SettingsScreen(
             }
         }
         item {
-            Text("Servidor: ${account.server}\nUsuário: ${account.username}", color = LumaColors.Muted, fontSize = 13.sp)
+            when (source.kind) {
+                SourceKind.XTREAM -> Text("Servidor: ${source.xtream.server}\nUsuário: ${source.xtream.username}", color = LumaColors.Muted, fontSize = 13.sp)
+                SourceKind.M3U -> Text("Fonte M3U configurada", color = LumaColors.Muted, fontSize = 13.sp)
+                SourceKind.ADDON -> Text(
+                    listOfNotNull(
+                        if (source.manifest.isNotBlank()) "Manifesto de filmes e séries configurado" else null,
+                        if (source.liveManifest.isNotBlank()) "Manifesto de TV ao vivo configurado" else null
+                    ).joinToString("\n"),
+                    color = LumaColors.Muted,
+                    fontSize = 13.sp
+                )
+                SourceKind.HYBRID -> Text(
+                    source.selectedKinds.joinToString(" + ") {
+                        when (it) {
+                            SourceKind.XTREAM -> "Xtream Codes"
+                            SourceKind.M3U -> "M3U"
+                            SourceKind.ADDON -> "Add-on"
+                            SourceKind.HYBRID -> ""
+                        }
+                    } + " configurados",
+                    color = LumaColors.Muted,
+                    fontSize = 13.sp
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = onRefreshCatalog) { Text("Atualizar Catálogo") }
+                OutlinedButton(onClick = onEditSources) { Text("Editar fontes") }
                 OutlinedButton(onClick = onLogoutAccount) { Text("Trocar Conta", color = LumaColors.Danger) }
             }
         }

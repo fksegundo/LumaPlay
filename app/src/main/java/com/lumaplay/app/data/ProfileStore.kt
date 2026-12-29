@@ -15,17 +15,16 @@ class ProfileStore(context: Context) {
     var state: AppState = loadState()
         private set
 
-    var account: XtreamAccount = loadAccount()
+    var source: SourceConfig = loadSource()
         private set
 
-    private fun loadAccount(): XtreamAccount = runCatching {
-        if (accountFile.exists()) json.decodeFromString<XtreamAccount>(accountFile.readText())
-        else XtreamAccount()
-    }.getOrDefault(XtreamAccount())
+    private fun loadSource(): SourceConfig = runCatching {
+        decodeSourceConfig(accountFile.readText(), json)
+    }.getOrDefault(SourceConfig())
 
-    fun saveAccount(acc: XtreamAccount) {
-        account = acc
-        runCatching { accountFile.writeText(json.encodeToString(acc)) }
+    fun saveSource(config: SourceConfig) {
+        accountFile.writeText(json.encodeToString(config))
+        source = config
     }
 
     private fun loadState(): AppState = runCatching {
@@ -35,7 +34,7 @@ class ProfileStore(context: Context) {
 
     fun reload() {
         state = loadState()
-        account = loadAccount()
+        source = loadSource()
     }
 
     private fun persist(newState: AppState) {
@@ -64,7 +63,7 @@ class ProfileStore(context: Context) {
         persist(
             state.copy(
                 profiles = state.profiles.filterNot { it.id == profileId },
-                profileData = state.profileData - profileId
+                profileData = state.profileData.filterKeys { it != profileId && !it.startsWith("$profileId:") }
             )
         )
     }
@@ -76,11 +75,34 @@ class ProfileStore(context: Context) {
         persist(state.copy(profiles = updated))
     }
 
-    fun dataFor(profileId: String): ProfileData = state.profileData[profileId] ?: ProfileData()
+    private fun bucketKey(profileId: String) = profileId + source.bucketSuffix
+
+    fun dataFor(profileId: String): ProfileData {
+        val scoped = state.profileData[bucketKey(profileId)] ?: ProfileData()
+        return scoped.copy(streamers = state.profileData[profileId]?.streamers.orEmpty())
+    }
 
     private fun updateBucket(profileId: String, transform: (ProfileData) -> ProfileData) {
-        val cur = dataFor(profileId)
-        persist(state.copy(profileData = state.profileData + (profileId to transform(cur))))
+        updateBucketKey(bucketKey(profileId), transform)
+    }
+
+    private fun updateUnscopedBucket(profileId: String, transform: (ProfileData) -> ProfileData) {
+        updateBucketKey(profileId, transform)
+    }
+
+    private fun updateBucketKey(key: String, transform: (ProfileData) -> ProfileData) {
+        val cur = state.profileData[key] ?: ProfileData()
+        persist(state.copy(profileData = state.profileData + (key to transform(cur))))
+    }
+
+    fun setEpisodeVersion(profileId: String, seriesId: String, pref: EpisodeVersionPreference?) {
+        if (seriesId.isBlank() || seriesId == "0") return
+        updateBucket(profileId) { data ->
+            data.copy(
+                episodeVersions = if (pref == null) data.episodeVersions - seriesId
+                else data.episodeVersions + (seriesId to pref)
+            )
+        }
     }
 
     fun toggleFavChannel(profileId: String, ch: LiveChannel): Boolean {
@@ -168,14 +190,14 @@ class ProfileStore(context: Context) {
     fun addStreamer(profileId: String, platform: String, channel: String) {
         val clean = channel.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
         if (clean.isBlank()) return
-        updateBucket(profileId) { b ->
+        updateUnscopedBucket(profileId) { b ->
             if (b.streamers.any { it.platform == platform && it.channel == clean }) b
             else b.copy(streamers = listOf(StreamerItem(platform, clean, clean)) + b.streamers)
         }
     }
 
     fun removeStreamer(profileId: String, platform: String, channel: String) {
-        updateBucket(profileId) { b ->
+        updateUnscopedBucket(profileId) { b ->
             b.copy(streamers = b.streamers.filterNot { it.platform == platform && it.channel == channel })
         }
     }

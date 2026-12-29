@@ -8,7 +8,6 @@ import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.lumaplay.app.data.ProfileStore
-import com.lumaplay.app.data.XtreamClient
 import com.lumaplay.app.ui.LumaPlayRoot
 import com.lumaplay.app.ui.LumaPlayTheme
 import okhttp3.OkHttpClient
@@ -48,11 +47,10 @@ class MainActivity : ComponentActivity() {
         )
 
         val store = ProfileStore(this)
-        val client = XtreamClient(store.account, cacheDir)
 
         setContent {
             LumaPlayTheme {
-                LumaPlayRoot(store = store, client = client)
+                LumaPlayRoot(store = store)
             }
         }
     }

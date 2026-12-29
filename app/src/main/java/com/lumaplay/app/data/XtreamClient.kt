@@ -17,13 +17,18 @@ import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-class XtreamClient(private var account: XtreamAccount, private val cacheDir: File? = null) {
+private val xtreamHttp = OkHttpClient.Builder()
+    .connectTimeout(12, TimeUnit.SECONDS)
+    .readTimeout(25, TimeUnit.SECONDS)
+    .callTimeout(60, TimeUnit.SECONDS)
+    .build()
+
+private const val MAX_XTREAM_BYTES = 64L * 1024 * 1024
+
+class XtreamClient(private val account: XtreamAccount, private val cacheDir: File? = null) : ContentClient {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .build()
+    private val cachePrefix = "xt_cache_${account.normalizedServer().hashCode()}_${account.username.hashCode()}_"
 
     private var liveCatsCache: List<XtreamCategory>? = null
     private var liveStreamsCache: List<LiveChannel>? = null
@@ -32,24 +37,20 @@ class XtreamClient(private var account: XtreamAccount, private val cacheDir: Fil
     private var seriesCatsCache: List<XtreamCategory>? = null
     private var seriesListCache: List<SeriesItem>? = null
 
-    fun updateAccount(newAccount: XtreamAccount) {
-        account = newAccount
-        clearCache()
-    }
 
-    fun clearCache() {
+    override fun clearCache() {
         liveCatsCache = null
         liveStreamsCache = null
         vodCatsCache = null
         vodStreamsCache = null
         seriesCatsCache = null
         seriesListCache = null
-        cacheDir?.listFiles { f -> f.name.startsWith("xt_cache_") }?.forEach { it.delete() }
+        cacheDir?.listFiles { f -> f.name.startsWith(cachePrefix) }?.forEach { it.delete() }
     }
 
     private suspend fun fetchCached(cacheKey: String, ttlMs: Long = 30 * 60_000L, url: String): String = withContext(Dispatchers.IO) {
-        val file = cacheDir?.let { File(it, "xt_cache_${account.username.hashCode()}_$cacheKey.json") }
-        if (file != null && file.exists() && (System.currentTimeMillis() - file.lastModified()) < ttlMs) {
+        val file = cacheDir?.let { File(it, "$cachePrefix$cacheKey.json") }
+        if (file != null && file.exists() && file.length() <= MAX_XTREAM_BYTES && (System.currentTimeMillis() - file.lastModified()) < ttlMs) {
             runCatching { return@withContext file.readText() }
         }
         val raw = fetchString(url)
@@ -68,31 +69,36 @@ class XtreamClient(private var account: XtreamAccount, private val cacheDir: Fil
         return "$base&$q"
     }
 
-    private suspend fun fetchString(url: String): String = withContext(Dispatchers.IO) {
+    private suspend fun fetchString(url: String): String {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", "LumaPlay/1.0")
             .build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("Servidor respondeu HTTP ${resp.code}")
-            resp.body?.string() ?: ""
+        return xtreamHttp.newCall(req).readCancellable { resp ->
+            if (!resp.isSuccessful) throw SanitizedHttpException(resp.code)
+            val body = resp.body ?: return@readCancellable ""
+            if (body.contentLength() > MAX_XTREAM_BYTES) throw java.io.IOException("Resposta muito grande")
+            val source = body.source()
+            source.request(MAX_XTREAM_BYTES + 1)
+            if (source.buffer.size > MAX_XTREAM_BYTES) throw java.io.IOException("Resposta muito grande")
+            body.string()
         }
     }
 
-    suspend fun authenticate(): Boolean {
+    override suspend fun authenticate(): Boolean {
         val raw = fetchString(apiUrl())
         val obj = json.parseToJsonElement(raw).jsonObject
         val userInfo = obj["user_info"]?.jsonObject ?: return false
         return userInfo["auth"]?.jsonPrimitive?.contentOrNull != "0"
     }
 
-    suspend fun getLiveCategories(): List<XtreamCategory> {
+    override suspend fun getLiveCategories(): List<XtreamCategory> {
         liveCatsCache?.let { return it }
         val raw = fetchCached("live_cats", url = apiUrl(mapOf("action" to "get_live_categories")))
         return withContext(Dispatchers.Default) { json.decodeFromString<List<XtreamCategory>>(raw) }.also { liveCatsCache = it }
     }
 
-    suspend fun getLiveStreams(): List<LiveChannel> {
+    override suspend fun getLiveStreams(): List<LiveChannel> {
         liveStreamsCache?.let { return it }
         val raw = fetchCached("live_streams", url = apiUrl(mapOf("action" to "get_live_streams")))
         return withContext(Dispatchers.Default) { json.decodeFromString<List<LiveChannel>>(raw) }.also { liveStreamsCache = it }
@@ -114,32 +120,33 @@ class XtreamClient(private var account: XtreamAccount, private val cacheDir: Fil
         }
     }.getOrDefault(emptyList())
 
-    suspend fun getVodCategories(): List<XtreamCategory> {
+    override suspend fun getVodCategories(): List<XtreamCategory> {
         vodCatsCache?.let { return it }
         val raw = fetchCached("vod_cats", url = apiUrl(mapOf("action" to "get_vod_categories")))
         return withContext(Dispatchers.Default) { json.decodeFromString<List<XtreamCategory>>(raw) }.also { vodCatsCache = it }
     }
 
-    suspend fun getVodStreams(): List<VodItem> {
+    override suspend fun getVodStreams(): List<VodItem> {
         vodStreamsCache?.let { return it }
         val raw = fetchCached("vod_streams", url = apiUrl(mapOf("action" to "get_vod_streams")))
         return withContext(Dispatchers.Default) { json.decodeFromString<List<VodItem>>(raw) }.also { vodStreamsCache = it }
     }
 
-    suspend fun getSeriesCategories(): List<XtreamCategory> {
+    override suspend fun getSeriesCategories(): List<XtreamCategory> {
         seriesCatsCache?.let { return it }
         val raw = fetchCached("ser_cats", url = apiUrl(mapOf("action" to "get_series_categories")))
         return withContext(Dispatchers.Default) { json.decodeFromString<List<XtreamCategory>>(raw) }.also { seriesCatsCache = it }
     }
 
-    suspend fun getSeriesList(): List<SeriesItem> {
+    override suspend fun getSeriesList(): List<SeriesItem> {
         seriesListCache?.let { return it }
         val raw = fetchCached("ser_list", url = apiUrl(mapOf("action" to "get_series")))
         return withContext(Dispatchers.Default) { json.decodeFromString<List<SeriesItem>>(raw) }.also { seriesListCache = it }
     }
 
-    suspend fun getSeriesDetail(series: SeriesItem): SeriesDetail {
+    override suspend fun getSeriesDetail(series: SeriesItem): SeriesDetail {
         val raw = fetchString(apiUrl(mapOf("action" to "get_series_info", "series_id" to series.seriesId.toString())))
+        return withContext(Dispatchers.Default) {
         val root = json.parseToJsonElement(raw).jsonObject
         val info = root["info"]?.jsonObject
         val episodesEl = root["episodes"]
@@ -152,13 +159,15 @@ class XtreamClient(private var account: XtreamAccount, private val cacheDir: Fil
             val sortedSeasons = episodesEl.keys.sortedBy { it.toIntOrNull() ?: 9999 }
             for (sKey in sortedSeasons) {
                 val arr = episodesEl[sKey] as? JsonArray ?: continue
-                val list = arr.mapIndexed { idx, el ->
-                    val o = el.jsonObject
+                val list = arr.mapIndexedNotNull { idx, el ->
+                    val o = el as? JsonObject ?: return@mapIndexedNotNull null
+                    val episodeId = o["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: return@mapIndexedNotNull null
                     absCounter++
                     val epInfo = o["info"] as? JsonObject
                     val rawTitle = (o["title"]?.jsonPrimitive?.contentOrNull ?: "").trim().replace(Regex("\\s*-\\s*$"), "")
                     val ep = EpisodeItem(
-                        id = o["id"]?.jsonPrimitive?.contentOrNull ?: "",
+                        id = episodeId,
                         season = sKey,
                         episodeNum = o["episode_num"]?.jsonPrimitive?.intOrNull ?: (idx + 1),
                         absNum = absCounter,
@@ -174,7 +183,7 @@ class XtreamClient(private var account: XtreamAccount, private val cacheDir: Fil
             }
         }
 
-        return SeriesDetail(
+        SeriesDetail(
             series = series,
             plot = info?.get("plot")?.jsonPrimitive?.contentOrNull ?: series.plot,
             genre = info?.get("genre")?.jsonPrimitive?.contentOrNull ?: "",
@@ -184,16 +193,23 @@ class XtreamClient(private var account: XtreamAccount, private val cacheDir: Fil
             episodesBySeason = bySeason,
             allEpisodes = all
         )
+        }
     }
 
-    fun liveUrl(streamId: Int): String =
+    override suspend fun liveUrl(streamId: Int): String =
         "${account.normalizedServer()}/live/${enc(account.username)}/${enc(account.password)}/$streamId.m3u8"
 
-    fun vodUrl(streamId: Int, ext: String = "mp4"): String =
+    override suspend fun vodUrl(streamId: Int, ext: String): String =
         "${account.normalizedServer()}/movie/${enc(account.username)}/${enc(account.password)}/$streamId.${ext.trimStart('.')}"
 
-    fun episodeUrl(episodeId: String, ext: String = "mp4"): String =
+    override suspend fun episodeUrl(episodeId: String, ext: String): String =
         "${account.normalizedServer()}/series/${enc(account.username)}/${enc(account.password)}/$episodeId.${ext.trimStart('.')}"
+
+    override suspend fun vodOptions(streamId: Int, ext: String): List<PlaybackOption> =
+        super.vodOptions(streamId, ext).map { it.copy(source = "Xtream Codes") }
+
+    override suspend fun episodeOptions(episodeId: String, ext: String): List<PlaybackOption> =
+        super.episodeOptions(episodeId, ext).map { it.copy(source = "Xtream Codes") }
 
     private fun decodeB64(input: String): String {
         if (input.isBlank()) return ""

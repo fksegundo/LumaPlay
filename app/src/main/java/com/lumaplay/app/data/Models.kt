@@ -24,7 +24,8 @@ data class LiveChannel(
     @SerialName("stream_id") val streamId: Int = 0,
     val name: String = "",
     @SerialName("stream_icon") val streamIcon: String = "",
-    @SerialName("category_id") val categoryId: String = ""
+    @SerialName("category_id") val categoryId: String = "",
+    val originLabel: String = ""
 )
 
 @Serializable
@@ -127,13 +128,21 @@ data class UserProfile(
 )
 
 @Serializable
+data class EpisodeVersionPreference(
+    val source: String,
+    val quality: String = "",
+    val detail: String = ""
+)
+
+@Serializable
 data class ProfileData(
     val favChannels: List<LiveChannel> = emptyList(),
     val favVods: List<VodItem> = emptyList(),
     val favSeries: List<SeriesItem> = emptyList(),
     val continueWatching: List<ContinueEntry> = emptyList(),
     val episodeProgress: Map<String, EpisodeProgress> = emptyMap(),
-    val streamers: List<StreamerItem> = emptyList()
+    val streamers: List<StreamerItem> = emptyList(),
+    val episodeVersions: Map<String, EpisodeVersionPreference> = emptyMap()
 )
 
 @Serializable

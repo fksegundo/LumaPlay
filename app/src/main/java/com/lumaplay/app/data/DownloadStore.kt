@@ -38,7 +38,7 @@ data class DownloadProgress(
     val totalBytes: Long
 )
 
-class OfflineDownloadManager(private val context: Context) {
+class OfflineDownloadManager(private val context: Context, private val enabled: Boolean = true) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val metaFile = File(context.filesDir, "lumaplay_downloads.json")
@@ -47,6 +47,7 @@ class OfflineDownloadManager(private val context: Context) {
 
     @Synchronized
     fun getAll(): List<DownloadedMedia> {
+        if (!enabled) return emptyList()
         if (!metaFile.exists()) return emptyList()
         return runCatching {
             json.decodeFromString<List<DownloadedMedia>>(metaFile.readText())
@@ -83,6 +84,7 @@ class OfflineDownloadManager(private val context: Context) {
         epId: String = "",
         epTitle: String = ""
     ): DownloadedMedia? {
+        if (!enabled) return null
         val manager = dm ?: return null
         // Remove previous broken attempt with same key if any
         removeDownload(key)
