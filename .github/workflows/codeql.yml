@@ -31,10 +31,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - language: java-kotlin
-            build-mode: manual
           - language: actions
             build-mode: none
+          # Temporarily disabled: CodeQL 2.27.7 only supports Kotlin < 2.4.30
+          # (project uses Kotlin 2.5.0). Re-enable once CodeQL adds Kotlin 2.5.0 support.
+          # - language: java-kotlin
+          #   build-mode: manual
 
     steps:
       - name: Checkout repository
